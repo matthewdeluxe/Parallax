@@ -3,7 +3,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, appearance, panes, operations, keyboard, advanced
+    case general, appearance, panes, operations, connections, keyboard, advanced
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -11,6 +11,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .appearance: "Appearance"
         case .panes: "Panes & Lists"
         case .operations: "File Operations"
+        case .connections: "Connections"
         case .keyboard: "Keyboard"
         case .advanced: "Advanced"
         }
@@ -21,6 +22,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .appearance: "paintpalette"
         case .panes: "rectangle.split.2x1"
         case .operations: "doc.on.doc"
+        case .connections: "network"
         case .keyboard: "keyboard"
         case .advanced: "slider.horizontal.3"
         }
@@ -31,6 +33,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .appearance: 600
         case .panes: 570
         case .operations: 560
+        case .connections: 640
         case .keyboard: 680
         case .advanced: 520
         }
@@ -64,6 +67,7 @@ struct SettingsView: View {
         case .appearance: AppearanceSettings()
         case .panes: PanesSettings()
         case .operations: OperationsSettings()
+        case .connections: ConnectionsSettings()
         case .keyboard: KeyboardSettings()
         case .advanced: AdvancedSettings()
         }
@@ -72,7 +76,7 @@ struct SettingsView: View {
 
 // MARK: - Shared pieces
 
-private struct Caption: View {
+struct Caption: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
@@ -80,7 +84,7 @@ private struct Caption: View {
     }
 }
 
-private struct OptionPicker<T: PrefOption>: View {
+struct OptionPicker<T: PrefOption>: View {
     let title: String
     @Binding var raw: String
     var style: Style = .menu
@@ -627,12 +631,14 @@ struct AdvancedSettings: View {
         var n = 0
         for (k, v) in dict where allowed.contains(k) { d.set(v, forKey: k); n += 1 }
         app.reloadPreferences()
+        ServerStore.shared.reload()
         message = "Imported \(n) settings."
     }
 
     private func resetSettings() {
         let d = UserDefaults.standard
         for k in Array(Pref.defaults.keys) + [Pref.layout, "keymap", "keymapPreset"] { d.removeObject(forKey: k) }
+        // Saved servers are kept, like favorites.
         app.reloadPreferences()
         message = "All settings were reset."
     }

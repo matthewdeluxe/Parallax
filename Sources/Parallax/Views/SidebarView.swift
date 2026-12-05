@@ -91,6 +91,20 @@ struct SidebarView: View {
                 }
             }
 
+            Section {
+                ForEach(ServerStore.shared.servers) { server in
+                    ServerSidebarRow(server: server).tag(server.startURL)
+                }
+                .onMove { ServerStore.shared.move(from: $0, to: $1) }
+                Button { app.addServer() } label: {
+                    Label("Add Server…", systemImage: "plus.circle")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            } header: {
+                Text("Servers")
+            }
+
             Section("Locations") {
                 ForEach(volumes) { v in
                     VolumeRow(volume: v) {

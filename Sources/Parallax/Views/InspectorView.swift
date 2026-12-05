@@ -33,7 +33,9 @@ struct InspectorView: View {
         let sel = tab.selectedItems
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if sel.count == 1, let item = sel.first {
+                if sel.count == 1, let item = sel.first, item.isRemote {
+                    RemoteInspector(item: item).id(item.url)
+                } else if sel.count == 1, let item = sel.first {
                     SingleInspector(item: item)
                         .id(item.url)
                 } else if sel.count > 1 {
@@ -252,6 +254,10 @@ struct FolderInspector: View {
                 ("Hidden", "\(tab.items.filter(\.isHidden).count)"),
                 ("Files total", Fmt.size(tab.items.reduce(0) { $0 + ($1.isDirectory ? 0 : $1.size) })),
             ])
+            if let server = tab.server {
+                SectionHeader(title: "Server")
+                InfoGrid(rows: [("Protocol", server.kind.title), ("Address", server.publicAddress("/")), ("User", server.user.isEmpty ? "—" : server.user)])
+            }
             if let free = tab.volumeFree, let total = tab.volumeTotal, total > 0 {
                 SectionHeader(title: "Volume")
                 VStack(alignment: .leading, spacing: 6) {
@@ -264,5 +270,82 @@ struct FolderInspector: View {
                 .font(.callout).foregroundStyle(.tertiary)
                 .padding(.top, 8)
         }
+    }
+}
+
+/// Details for an item on a server; the preview downloads a working copy on request.
+struct RemoteInspector: View {
+    @Environment(AppModel.self) private var app
+    let item: FileItem
+    @State private var preview: URL?
+    @State private var loading = false
+    @State private var folderSize: Int64?
+
+    private var server: RemoteServer? { ServerDirectory.server(item.url.remoteServerID) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Group {
+                if let preview {
+                    QuickLookView(url: preview)
+                        .frame(height: 230)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+                } else {
+                    ZStack(alignment: .bottomTrailing) {
+                        Image(nsImage: IconCache.shared.icon(for: item))
+                            .resizable().aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: .infinity).frame(height: 150)
+                        if let s = server { ServerBadge(kind: s.kind, size: 30).offset(x: -60) }
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.name).font(.system(size: 15, weight: .semibold)).textSelection(.enabled).lineLimit(3)
+                Text(item.kind).font(.callout).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Button { app.open([item.url], in: app.activeTab) } label: { Label("Open", systemImage: "arrow.up.forward.app") }
+                if !item.isDirectory {
+                    Button {
+                        loading = true
+                        Task { preview = await app.fetchWorkingCopy(item); loading = false }
+                    } label: {
+                        if loading { ProgressView().controlSize(.mini) } else { Label("Preview", systemImage: "eye") }
+                    }
+                    .disabled(preview != nil || loading)
+                }
+                if server?.kind == .s3, !item.isDirectory {
+                    Button { app.copyRemoteLink([item.url]) } label: { Label("Link", systemImage: "link") }
+                }
+            }
+            .controlSize(.small)
+            .buttonStyle(.bordered)
+            Divider()
+            SectionHeader(title: "General")
+            InfoGrid(rows: rows)
+        }
+        .task(id: item.url) {
+            if item.isDirectory, let sid = item.url.remoteServerID {
+                let path = item.url.remotePath
+                folderSize = try? await RemoteManager.shared.run(sid) { fs in
+                    try await fs.walk(path).reduce(Int64(0)) { $0 + ($1.entry.isDirectory ? 0 : $1.entry.size) }
+                }
+            }
+        }
+    }
+
+    private var rows: [(String, String)] {
+        var r: [(String, String)] = []
+        if item.isDirectory {
+            r.append(("Size", folderSize.map { Fmt.size($0) } ?? "Calculating…"))
+        } else {
+            r.append(("Size", "\(Fmt.size(item.size)) (\(item.size.formatted()) bytes)"))
+        }
+        r.append(("Where", item.url.parentURL.abbreviatedPath))
+        if item.modified != .distantPast { r.append(("Modified", Fmt.longDate.string(from: item.modified))) }
+        if let s = server { r.append(("Server", "\(s.displayName) (\(s.kind.title))")) }
+        if item.isSymlink { r.append(("Link", "Symbolic link")) }
+        return r
     }
 }

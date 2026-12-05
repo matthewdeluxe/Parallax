@@ -35,6 +35,12 @@ enum Pref {
     static let hideClutter = "hideClutter"
     static let playSounds = "playSounds"
 
+    // Connections
+    static let transferConcurrency = "transferConcurrency"
+    static let linkExpiry = "linkExpiry"
+    static let autoUploadEdits = "autoUploadEdits"
+    static let restoreRemoteTabs = "restoreRemoteTabs"
+
     // Advanced
     static let terminalApp = "terminalApp"
     static let editorApp = "editorApp"
@@ -62,12 +68,16 @@ enum Pref {
         confirmTrash: false,
         hideClutter: true,
         playSounds: true,
+        transferConcurrency: 3,
+        linkExpiry: LinkExpiry.day.rawValue,
+        autoUploadEdits: true,
+        restoreRemoteTabs: false,
         terminalApp: "com.apple.Terminal",
         editorApp: "com.apple.TextEdit",
     ]
 
     /// Keys included in Export / Import / Reset.
-    static var exportableKeys: [String] { Array(defaults.keys) + [layout, "keymap", "keymapPreset", "favorites"] }
+    static var exportableKeys: [String] { Array(defaults.keys) + [layout, "keymap", "keymapPreset", "favorites", "remoteServers"] }
 
     static func register() {
         let d = UserDefaults.standard
@@ -187,6 +197,24 @@ enum DragDefault: String, PrefOption {
         case .automatic: "Like Finder (move on same disk, copy across disks)"
         case .copy: "Always copy"
         case .move: "Always move"
+        }
+    }
+}
+
+enum LinkExpiry: String, PrefOption {
+    case hour, day, week
+    var title: String {
+        switch self {
+        case .hour: "1 hour"
+        case .day: "1 day"
+        case .week: "7 days (the S3 maximum)"
+        }
+    }
+    var seconds: TimeInterval {
+        switch self {
+        case .hour: 3600
+        case .day: 86_400
+        case .week: 604_800
         }
     }
 }

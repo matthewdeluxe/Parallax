@@ -5,11 +5,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        _ = ServerStore.shared
         Pref.register()
         Pref.value(Pref.appearance, AppearanceMode.system).apply()
         DebugHooks.run()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let active = MainActor.assumeIsolated { TransferQueue.shared.activeJobs.count }
+        guard active > 0 else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Quit with \(active) transfer\(active == 1 ? "" : "s") in progress?"
+        alert.informativeText = "Unfinished transfers stop when Parallax quits. You can start them again later."
+        alert.addButton(withTitle: "Keep Running")
+        alert.addButton(withTitle: "Quit")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
 }
 
 @main
@@ -110,6 +122,16 @@ struct AppCommands: Commands {
             Button("Applications") { app.go(to: URL(fileURLWithPath: "/Applications")) }.keyboardShortcut("a", modifiers: [.command, .shift])
             Button("Computer") { app.go(to: URL(fileURLWithPath: "/")) }.keyboardShortcut("c", modifiers: [.command, .shift])
             Divider()
+            Menu("Servers") {
+                ForEach(ServerStore.shared.servers) { srv in
+                    Button(srv.displayName) { app.connect(srv) }
+                }
+                if !ServerStore.shared.servers.isEmpty { Divider() }
+                Button("Add Server…") { app.addServer() }
+            }
+            Button("Add Server…") { app.addServer() }.keyboardShortcut("k", modifiers: [.command, .control])
+            Button("Show Transfers") { TransferQueue.shared.showPanel = true }
+            Divider()
             item(.goToFolder, "Go to Folder…")
             Divider()
             item(.nextTab)
@@ -123,6 +145,7 @@ struct AppCommands: Commands {
             Divider()
             item(.copyToOther)
             item(.moveToOther)
+            Button("Synchronize Folders…") { app.startSync() }
             Divider()
             item(.terminal)
             Button("Add Current Folder to Favorites") { app.addFavorite(app.activeTab.url) }.keyboardShortcut("b", modifiers: [.command, .control])

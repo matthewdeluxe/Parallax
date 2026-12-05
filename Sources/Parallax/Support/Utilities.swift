@@ -48,6 +48,14 @@ final class IconCache {
     private static let perPathExtensions: Set<String> = ["app", "icns", "webloc", "alias", "prefpane", "appex", "bundle"]
 
     func icon(for item: FileItem) -> NSImage {
+        if item.isRemote {
+            if item.isDirectory || item.isPackage { return remoteFolder(item.url) }
+            let key = "ext:" + item.ext
+            if let img = cache.object(forKey: key as NSString) { return img }
+            let img = NSWorkspace.shared.icon(for: UTType(filenameExtension: item.ext) ?? .data)
+            cache.setObject(img, forKey: key as NSString)
+            return img
+        }
         let perPath = item.isDirectory || item.isPackage || item.ext.isEmpty || Self.perPathExtensions.contains(item.ext)
         let key = perPath ? item.url.path : "ext:" + item.ext
         if let img = cache.object(forKey: key as NSString) { return img }
@@ -61,7 +69,19 @@ final class IconCache {
         return img
     }
 
+    /// Folder icon for a server location; the server root gets a network drive icon.
+    private func remoteFolder(_ url: URL) -> NSImage {
+        let key = (url.isRoot ? "remote:root" : "remote:folder") as NSString
+        if let img = cache.object(forKey: key) { return img }
+        let img = url.isRoot
+            ? (NSImage(named: NSImage.networkName) ?? NSWorkspace.shared.icon(for: .folder))
+            : NSWorkspace.shared.icon(for: .folder)
+        cache.setObject(img, forKey: key)
+        return img
+    }
+
     func icon(for url: URL) -> NSImage {
+        if url.isRemote { return remoteFolder(url) }
         let key = url.path as NSString
         if let img = cache.object(forKey: key) { return img }
         let img = NSWorkspace.shared.icon(forFile: url.path)
@@ -104,7 +124,7 @@ struct ThumbnailView: View {
             .frame(width: size, height: size)
             .shadow(color: thumb == nil ? .clear : .black.opacity(0.18), radius: 2, y: 1)
             .task(id: item.url) {
-                guard !item.isDirectory else { return }
+                guard !item.isDirectory, !item.isRemote else { return }
                 thumb = await Thumbnails.load(item.url, size: size)
             }
     }
@@ -171,6 +191,18 @@ enum FolderSizer {
 // MARK: - Naming helpers
 
 enum Naming {
+    /// Unique name among `taken` ("name 2.ext", …), for places FileManager can't check (servers).
+    static func uniqueName(_ name: String, taken: Set<String>, copyStyle: Bool = false) -> String {
+        if !taken.contains(name) { return name }
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension
+        func make(_ suffix: String) -> String { ext.isEmpty ? base + suffix : base + suffix + "." + ext }
+        if copyStyle, !taken.contains(make(" copy")) { return make(" copy") }
+        var n = 2
+        while taken.contains(make(copyStyle ? " copy \(n)" : " \(n)")) { n += 1 }
+        return make(copyStyle ? " copy \(n)" : " \(n)")
+    }
+
     /// Finder-style unique name: "name 2.ext", "name 3.ext"…; with `copy` style: "name copy.ext", "name copy 2.ext".
     static func uniqueURL(for url: URL, copyStyle: Bool = false) -> URL {
         let fm = FileManager.default
@@ -210,10 +242,22 @@ struct WindowAccessor: NSViewRepresentable {
 // MARK: - Misc
 
 extension URL {
-    var displayName: String { FileManager.default.displayName(atPath: path) }
-    var isRoot: Bool { standardizedFileURL.path == "/" }
+    var displayName: String {
+        if isRemote {
+            if remotePath == "/" { return ServerDirectory.server(remoteServerID)?.displayName ?? "Server" }
+            return (remotePath as NSString).lastPathComponent
+        }
+        return FileManager.default.displayName(atPath: path)
+    }
+    var isRoot: Bool { isRemote ? remotePath == "/" : standardizedFileURL.path == "/" }
 
     var pathComponentsURLs: [URL] {
+        if isRemote {
+            var list = [canonical]
+            var u = canonical
+            while u.remotePath != "/" { u = u.parentURL; list.insert(u, at: 0) }
+            return list
+        }
         var list: [URL] = []
         var u = standardizedFileURL
         list.append(u)
@@ -224,7 +268,10 @@ extension URL {
         return list
     }
 
-    var abbreviatedPath: String { (path as NSString).abbreviatingWithTildeInPath }
+    var abbreviatedPath: String {
+        if isRemote, let s = ServerDirectory.server(remoteServerID) { return s.publicAddress(remotePath) }
+        return (path as NSString).abbreviatingWithTildeInPath
+    }
 }
 
 extension Array where Element: Hashable {

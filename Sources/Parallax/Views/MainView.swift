@@ -38,6 +38,7 @@ struct MainView: View {
         .overlay(alignment: .top) { ToastView().padding(.top, 10) }
         .sheet(item: $app.renameTarget) { RenameSheet(item: $0) }
         .sheet(isPresented: $app.showBatchRename) { BatchRenameView() }
+        .modifier(ServerSheets())
         .alert("Replace existing items?", isPresented: Binding(get: { app.conflict != nil }, set: { if !$0 { app.conflict = nil } }), presenting: app.conflict) { c in
             Button("Keep Both") { c.resolve(.keepBoth) }
             Button("Replace", role: .destructive) { c.resolve(.replace) }
@@ -53,7 +54,8 @@ struct MainView: View {
         ) { p in
             Button("Delete \(p.urls.count) Item\(p.urls.count == 1 ? "" : "s")", role: .destructive) { app.deleteImmediately(p.urls) }
         } message: { p in
-            Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be deleted immediately. This can’t be undone.")
+            let onServer = p.urls.contains(where: \.isRemote)
+            Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be deleted \(onServer ? "from the server" : "immediately"). This can’t be undone.")
         }
         .confirmationDialog(
             "Move to Trash?",
@@ -148,6 +150,7 @@ struct MainView: View {
                 Label("Actions", systemImage: "bolt.circle")
             }
             .help("Actions")
+            TransfersButton()
             Button { app.showPalette = true } label: { Label("Command Palette", systemImage: "command") }
                 .help("Command Palette (⌘K)")
             Button { withAnimation { app.showInspector.toggle() } } label: { Label("Inspector", systemImage: "sidebar.right") }
@@ -189,8 +192,10 @@ struct FunctionBar: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            ForEach(Self.slots, id: \.0) { action, title in
-                key(label(for: action), title, action.symbol) { app.perform(action) }
+            // Full labels when there's room; keycaps and icons only when the window is narrow.
+            ViewThatFits(in: .horizontal) {
+                keys(titles: true)
+                keys(titles: false)
             }
             Spacer(minLength: 4)
             Button { app.perform(.calcSizes) } label: { Image(systemName: "chart.pie") }.help(help(.calcSizes))
@@ -205,6 +210,18 @@ struct FunctionBar: View {
         .overlay(alignment: .top) { Divider() }
     }
 
+    private func keys(titles: Bool) -> some View {
+        HStack(spacing: 6) {
+            ForEach(Self.slots, id: \.0) { action, title in
+                // Servers have no Trash: F8 deletes there.
+                let t = action == .trash && app.activeTab.isRemote ? "Delete" : title
+                key(label(for: action), titles ? t : nil, action.symbol) { app.perform(action) }
+                    .help(help(action))
+            }
+        }
+        .fixedSize()
+    }
+
     /// Prefer a function key for the keycap; otherwise the first shortcut; otherwise nothing.
     private func label(for a: ShortcutAction) -> String? {
         let combos = app.keymap.combos(a)
@@ -215,7 +232,7 @@ struct FunctionBar: View {
         label(for: a).map { "\(a.title) (\($0))" } ?? a.title
     }
 
-    private func key(_ k: String?, _ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+    private func key(_ k: String?, _ title: String?, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 if let k {
@@ -227,7 +244,7 @@ struct FunctionBar: View {
                         .foregroundStyle(.secondary)
                 }
                 Image(systemName: symbol).font(.system(size: 11))
-                Text(title).font(.system(size: 11.5, weight: .medium))
+                if let title { Text(title).font(.system(size: 11.5, weight: .medium)).lineLimit(1) }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)

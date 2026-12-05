@@ -10,8 +10,17 @@ import AppKit
 enum DebugHooks {
     static func run() {
         let env = ProcessInfo.processInfo.environment
+        RemoteSelfTest.runIfRequested()
         if let p = env["PARALLAX_PRESET"], let preset = KeymapPreset(rawValue: p) {
             AppModel.current?.keymap.apply(preset)
+        }
+        if env["PARALLAX_DEMO_SERVERS"] != nil { demoServers(show: env["PARALLAX_SHOW"]) }
+        if let dir = env["PARALLAX_SNAPSHOT_ALL"] {
+            after(Double(env["PARALLAX_SNAPSHOT_DELAY"] ?? "") ?? 6) {
+                for (i, w) in NSApp.windows.filter({ $0.isVisible }).enumerated() {
+                    snapshot(w, to: "\(dir)/window-\(i)-\(type(of: w)).png")
+                }
+            }
         }
         if let path = env["PARALLAX_SNAPSHOT"] {
             after(3.5) {
@@ -37,6 +46,56 @@ enum DebugHooks {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Seeds the local test servers (see the Phase 2 notes) and opens one in the right pane.
+    /// `PARALLAX_SHOW=transfers|editor|sync|inspector` opens that UI afterwards.
+    private static func demoServers(show: String?) {
+        guard let app = AppModel.current else { return }
+        let store = ServerStore.shared
+        func add(_ name: String, _ kind: RemoteKind, _ port: Int, _ user: String, _ pass: String, _ path: String) -> RemoteServer {
+            if let s = store.servers.first(where: { $0.name == name }) { return s }
+            var s = RemoteServer()
+            s.name = name; s.kind = kind; s.host = "127.0.0.1"; s.port = port; s.user = user
+            s.useTLS = false; s.initialPath = path
+            store.save(s, password: pass)
+            return s
+        }
+        let sftp = add("Studio Web Server", .sftp, 2222, "px", "secret", "/")
+        _ = add("Team NAS (WebDAV)", .webdav, 8081, "px", "secret", "/")
+        _ = add("Media Bucket", .s3, 5001, "testing", "testing", "/")
+        after(0.8) {
+            app.layout = .dual
+            app.left.tab.navigate(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"))
+            app.right.tab.navigate(to: sftp.startURL)
+            app.activeSide = .right
+        }
+        guard let show else { return }
+        after(3) {
+            switch show {
+            case "transfers":
+                let big = FileManager.default.temporaryDirectory.appendingPathComponent("Final Cut Export.mov")
+                FileManager.default.createFile(atPath: big.path, contents: nil)
+                if let h = try? FileHandle(forWritingTo: big) { try? h.truncate(atOffset: 400_000_000); try? h.close() }
+                app.transfer([big], to: sftp.url("/Backups"), kind: .copy)
+                after(1.2) { if let j = TransferQueue.shared.jobs.first { TransferQueue.shared.pause(j) } }
+                app.transfer([URL(fileURLWithPath: "/etc/hosts")], to: sftp.url("/Website"), kind: .copy)
+                app.transfer([URL(fileURLWithPath: "/etc/shells")], to: sftp.url("/missing/folder"), kind: .copy)
+                after(1.5) { TransferQueue.shared.showPanel = true }
+            case "editor":
+                app.editServer(sftp)
+            case "sync":
+                app.left.tab.navigate(to: FileManager.default.temporaryDirectory)
+                app.activeSide = .left
+                after(1) { app.startSync() }
+            case "inspector":
+                app.showInspector = true
+                after(0.6) {
+                    if let i = app.right.tab.items.first(where: { $0.name == "Photos" }) { app.right.tab.setSelection([i.url]) }
+                }
+            default: break
             }
         }
     }

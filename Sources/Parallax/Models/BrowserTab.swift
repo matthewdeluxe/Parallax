@@ -58,7 +58,7 @@ final class BrowserTab: Identifiable {
     @ObservationIgnored private var autoIcons = false
 
     init(url: URL, showHidden: Bool) {
-        self.url = url.standardizedFileURL
+        self.url = url.canonical
         self.showHidden = showHidden
         self.foldersFirst = Pref.bool(Pref.foldersFirst)
         self.viewMode = Pref.value(Pref.defaultViewMode, ViewMode.list)
@@ -82,7 +82,10 @@ final class BrowserTab: Identifiable {
         }
     }
 
-    var title: String { url.isRoot ? (url.displayName) : url.displayName }
+    var title: String { url.displayName }
+    var isRemote: Bool { url.isRemote }
+    /// The saved server this tab is browsing, if any.
+    var server: RemoteServer? { ServerDirectory.server(url.remoteServerID) }
     var canGoBack: Bool { !back.isEmpty }
     var canGoForward: Bool { !fwd.isEmpty }
     var canGoUp: Bool { !url.isRoot }
@@ -93,7 +96,7 @@ final class BrowserTab: Identifiable {
     // MARK: Navigation
 
     func navigate(to target: URL, select: URL? = nil) {
-        let u = target.standardizedFileURL
+        let u = target.canonical
         guard u != url else { if let select { selection = [select] }; return }
         back.append(url)
         fwd.removeAll()
@@ -114,7 +117,7 @@ final class BrowserTab: Identifiable {
 
     func goUp() {
         guard canGoUp else { return }
-        navigate(to: url.deletingLastPathComponent(), select: url)
+        navigate(to: url.parentURL, select: url)
     }
 
     private func go(to u: URL, selecting: URL?) {
@@ -148,6 +151,10 @@ final class BrowserTab: Identifiable {
         loadToken = token
         isLoading = true
         error = nil
+        if let sid = target.remoteServerID {
+            loadRemote(sid, target: target, token: token, selecting: selecting, preserve: preserve)
+            return
+        }
         if !preserve || watcher == nil {
             watcher = DirectoryWatcher(url: target) { [weak self] in self?.scheduleReload() }
         }
@@ -181,6 +188,46 @@ final class BrowserTab: Identifiable {
     }
 
     private func urls(_ items: [FileItem]) -> Set<URL> { Set(items.map(\.url)) }
+
+    private func loadRemote(_ sid: UUID, target: URL, token: UUID, selecting: URL?, preserve: Bool) {
+        watcher = nil
+        volumeFree = nil
+        volumeTotal = nil
+        let flat = flatView
+        let path = target.remotePath
+        Task { [weak self] in
+            let result: Result<[FileItem], Error>
+            do {
+                let items: [FileItem] = try await RemoteManager.shared.run(sid) { fs in
+                    if flat {
+                        return try await fs.walk(path).filter { !$0.entry.isDirectory }.prefix(50_000).map { rel, e in
+                            FileItem(remote: RemoteURL.make(sid, path + "/" + rel), entry: e, relativePath: rel)
+                        }
+                    }
+                    return try await fs.list(path).map { e in FileItem(remote: RemoteURL.make(sid, path + "/" + e.name), entry: e) }
+                }
+                result = .success(items)
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, self.loadToken == token else { return }
+            self.isLoading = false
+            switch result {
+            case .success(var newItems):
+                if preserve {
+                    let sizes = Dictionary(self.items.compactMap { i in i.folderSize.map { (i.url, $0) } }, uniquingKeysWith: { a, _ in a })
+                    for i in newItems.indices { newItems[i].folderSize = sizes[newItems[i].url] }
+                    self.selection = self.selection.intersection(self.urls(newItems))
+                }
+                self.items = newItems
+                if let selecting, self.urls(newItems).contains(selecting) { self.selection = [selecting] }
+            case .failure(let err):
+                self.items = []
+                self.error = err.localizedDescription
+            }
+            self.recompute()
+        }
+    }
 
     nonisolated static func read(_ url: URL, flat: Bool) -> Result<[FileItem], Error> {
         let fm = FileManager.default
@@ -245,6 +292,18 @@ final class BrowserTab: Identifiable {
         let targets = items.filter { $0.isDirectory && (subset == nil || subset!.contains($0.url)) }.map(\.url)
         guard !targets.isEmpty else { return }
         sizing.formUnion(targets)
+        if let sid = url.remoteServerID {
+            Task { [weak self] in
+                for t in targets {
+                    let path = t.remotePath
+                    let s = (try? await RemoteManager.shared.run(sid) { fs in
+                        try await fs.walk(path).reduce(Int64(0)) { $0 + ($1.entry.isDirectory ? 0 : $1.entry.size) }
+                    }) ?? 0
+                    self?.setFolderSize(t, s)
+                }
+            }
+            return
+        }
         Task.detached(priority: .utility) { [weak self] in
             for t in targets {
                 let s = FolderSizer.size(of: t)

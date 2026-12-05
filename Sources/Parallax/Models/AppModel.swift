@@ -67,14 +67,22 @@ final class AppModel {
     var editPathToken = 0
     var focusFilterToken = 0
     var showHidden: Bool
+    var serverEditor: ServerEditRequest?
+    var serverToRemove: RemoteServer?
+    var syncRequest: SyncRequest?
+    /// Quick Look list when previewing a downloaded copy of a remote file.
+    var remoteQuickLookItems: [URL]?
 
     @ObservationIgnored private var undoStack: [UndoRecord] = []
     @ObservationIgnored weak var mainWindow: NSWindow?
     @ObservationIgnored private var keyMonitor: Any?
     @ObservationIgnored private var cutState: (urls: [URL], changeCount: Int)?
+    /// Remote items copied or cut with ⌘C / ⌘X (the pasteboard only holds their addresses).
+    @ObservationIgnored private var remoteClip: (urls: [URL], cut: Bool, changeCount: Int)?
 
     init() {
         Pref.register()
+        _ = ServerStore.shared
         let d = UserDefaults.standard
         let home = FileManager.default.homeDirectoryForCurrentUser
         let hidden = d.bool(forKey: Pref.showHiddenDefault)
@@ -94,8 +102,14 @@ final class AppModel {
             case .home: return [fallback]
             case .folders: return [existing(Pref.string(folderKey), fallback)]
             case .restore:
-                let urls = (d.stringArray(forKey: sessionKey) ?? []).map { URL(fileURLWithPath: $0) }
-                    .filter { FileManager.default.fileExists(atPath: $0.path) }
+                let urls = (d.stringArray(forKey: sessionKey) ?? []).compactMap { s -> URL? in
+                    if s.hasPrefix(RemoteURL.scheme + "://") {
+                        guard d.bool(forKey: Pref.restoreRemoteTabs), let u = URL(string: s),
+                              ServerDirectory.server(u.remoteServerID) != nil else { return nil }
+                        return u
+                    }
+                    return FileManager.default.fileExists(atPath: s) ? URL(fileURLWithPath: s) : nil
+                }
                 return urls.isEmpty ? [fallback] : urls
             }
         }
@@ -137,6 +151,7 @@ final class AppModel {
     // MARK: Session
 
     private func didNavigate(to url: URL) {
+        guard !url.isRemote else { saveSession(); return }
         recents.removeAll { $0 == url }
         recents.insert(url, at: 0)
         if recents.count > 15 { recents.removeLast(recents.count - 15) }
@@ -145,8 +160,9 @@ final class AppModel {
     }
 
     func saveSession() {
-        UserDefaults.standard.set(left.tabs.map(\.url.path), forKey: "session.left")
-        UserDefaults.standard.set(right.tabs.map(\.url.path), forKey: "session.right")
+        func key(_ u: URL) -> String { u.isRemote ? u.absoluteString : u.path }
+        UserDefaults.standard.set(left.tabs.map { key($0.url) }, forKey: "session.left")
+        UserDefaults.standard.set(right.tabs.map { key($0.url) }, forKey: "session.right")
     }
 
     // MARK: Toast
@@ -164,6 +180,7 @@ final class AppModel {
     // MARK: Navigation
 
     func go(to url: URL) {
+        if url.isRemote { activeTab.navigate(to: url); return }
         var isDir: ObjCBool = false
         let u = url.standardizedFileURL
         guard FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir) else {
@@ -180,6 +197,11 @@ final class AppModel {
     func goPath(_ text: String) {
         let expanded = (text.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
         guard !expanded.isEmpty else { return }
+        if activeTab.isRemote, let sid = activeTab.url.remoteServerID {
+            let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            activeTab.navigate(to: RemoteURL.make(sid, raw.hasPrefix("/") ? raw : activeTab.url.remotePath + "/" + raw))
+            return
+        }
         let url = expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded) : activeTab.url.appendingPathComponent(expanded)
         go(to: url)
     }
@@ -206,12 +228,15 @@ final class AppModel {
             }
             saveSession()
         }
-        for f in files { NSWorkspace.shared.open(f.url) }
+        let remote = files.filter(\.isRemote)
+        if !remote.isEmpty { openRemote(remote) }
+        for f in files where !f.isRemote { NSWorkspace.shared.open(f.url) }
     }
 
     func openSelection() { open(activeTab.selection, in: activeTab) }
 
     func open(_ url: URL, withApp app: URL) {
+        if url.isRemote { if let i = knownItem(url) { openRemote([i], withApp: app) }; return }
         NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
@@ -285,10 +310,16 @@ final class AppModel {
 
     func toggleQuickLook() {
         if quickLookURL != nil { quickLookURL = nil; return }
+        if let item = activeTab.selectedItems.first, item.isRemote {
+            if !item.isDirectory { quickLookRemote(item) }
+            return
+        }
+        remoteQuickLookItems = nil
         quickLookURL = activeTab.selectedURLs.first
     }
 
     var quickLookItems: [URL] {
+        if let r = remoteQuickLookItems, let q = quickLookURL, r.contains(q) { return r }
         let sel = activeTab.selectedURLs
         return sel.count > 1 ? sel : activeTab.visible.map(\.url)
     }
@@ -296,6 +327,7 @@ final class AppModel {
     // MARK: Favorites
 
     func addFavorite(_ url: URL) {
+        if url.isRemote { showToast("Servers are listed in the sidebar under Servers", symbol: "network"); return }
         guard !favorites.contains(url) else { return }
         favorites.append(url)
         showToast("Added “\(url.displayName)” to Favorites", symbol: "star.fill")
@@ -318,6 +350,7 @@ final class AppModel {
     }
 
     func transfer(_ urls: [URL], to dest: URL, kind: TransferKind) {
+        if dest.isRemote || urls.contains(where: \.isRemote) { remoteTransfer(urls, to: dest, kind: kind); return }
         let urls = urls.filter { u in
             // Never copy/move a folder into itself.
             !(dest.standardizedFileURL.path + "/").hasPrefix(u.standardizedFileURL.path + "/")
@@ -382,8 +415,8 @@ final class AppModel {
     func dismiss(_ op: FileOperation) { withAnimation(.spring) { ops.removeAll { $0.id == op.id } } }
 
     func refreshAll() {
-        left.tab.reload()
-        right.tab.reload()
+        if !left.tab.isRemote { left.tab.reload() }
+        if !right.tab.isRemote { right.tab.reload() }
     }
 
     func playSound(_ name: String) {
@@ -394,12 +427,15 @@ final class AppModel {
     func requestTrash(_ urls: [URL]? = nil) {
         let urls = target(urls)
         guard !urls.isEmpty else { return }
+        // Servers have no Trash: always confirm a permanent delete.
+        if urls.contains(where: \.isRemote) { deletePrompt = DeletePrompt(urls: urls); return }
         if Pref.bool(Pref.confirmTrash) { trashPrompt = DeletePrompt(urls: urls) } else { trash(urls) }
     }
 
     func trash(_ urls: [URL]? = nil) {
         let urls = target(urls)
         guard !urls.isEmpty else { return }
+        if urls.contains(where: \.isRemote) { deletePrompt = DeletePrompt(urls: urls); return }
         var moved: [(original: URL, trash: URL)] = []
         var failed: [String] = []
         for u in urls {
@@ -427,6 +463,7 @@ final class AppModel {
     }
 
     func deleteImmediately(_ urls: [URL]) {
+        if urls.contains(where: \.isRemote) { deleteRemote(urls); return }
         var n = 0
         for u in urls where (try? FileManager.default.removeItem(at: u)) != nil { n += 1 }
         showToast("Permanently deleted \(n) item\(n == 1 ? "" : "s")", symbol: "xmark.bin.fill")
@@ -434,6 +471,7 @@ final class AppModel {
     }
 
     func newFolder() {
+        if activeTab.isRemote { newRemoteItem(folder: true); return }
         let dest = Naming.uniqueURL(for: activeTab.url.appendingPathComponent("untitled folder"))
         do {
             try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
@@ -443,6 +481,7 @@ final class AppModel {
     }
 
     func newFile() {
+        if activeTab.isRemote { newRemoteItem(folder: false); return }
         let dest = Naming.uniqueURL(for: activeTab.url.appendingPathComponent("untitled.txt"))
         if FileManager.default.createFile(atPath: dest.path, contents: Data()) {
             undoStack.append(.created([dest]))
@@ -464,12 +503,14 @@ final class AppModel {
 
     func duplicate(_ urls: [URL]? = nil) {
         let urls = target(urls)
+        if urls.contains(where: \.isRemote) { notOnServers("Duplicate"); return }
         guard let dir = urls.first?.deletingLastPathComponent() else { return }
         runTransfer(urls, to: dir, kind: .copy, policy: .keepBoth)
     }
 
     func compress(_ urls: [URL]? = nil) {
         let urls = target(urls)
+        if urls.contains(where: \.isRemote) { notOnServers("Compress"); return }
         guard let dir = urls.first?.deletingLastPathComponent() else { return }
         let op = FileOperation(title: "Compressing \(urls.count) item\(urls.count == 1 ? "" : "s")", symbol: "doc.zipper")
         op.detail = urls.count == 1 ? urls[0].lastPathComponent : "Archive.zip"
@@ -491,6 +532,11 @@ final class AppModel {
         guard !name.isEmpty else { return "Name can’t be empty." }
         guard !name.contains("/") else { return "Names can’t contain “/”." }
         guard name != item.name else { return nil }
+        if item.isRemote {
+            if activeTab.items.contains(where: { $0.name == name && $0.url != item.url }) { return "“\(name)” already exists." }
+            renameRemote(item, to: name)
+            return nil
+        }
         let dest = item.url.deletingLastPathComponent().appendingPathComponent(name)
         if FileManager.default.fileExists(atPath: dest.path) && name.lowercased() != item.name.lowercased() {
             return "“\(name)” already exists."
@@ -507,6 +553,7 @@ final class AppModel {
     }
 
     func batchRename(_ pairs: [(URL, String)]) {
+        if pairs.contains(where: { $0.0.isRemote }) { batchRenameRemote(pairs); return }
         var done: [(from: URL, to: URL)] = []
         // Two-phase rename so swaps like a→b, b→a work.
         var temps: [(URL, URL, URL)] = []
@@ -530,6 +577,7 @@ final class AppModel {
 
     func setTag(_ tag: FinderTag, on urls: [URL]) {
         guard !urls.isEmpty else { return }
+        if urls.contains(where: \.isRemote) { notOnServers("Tags"); return }
         let all = urls.allSatisfy { ((try? $0.resourceValues(forKeys: [.tagNamesKey]))?.tagNames ?? []).contains(tag.rawValue) }
         for u in urls {
             var tags = (try? u.resourceValues(forKeys: [.tagNamesKey]))?.tagNames ?? []
@@ -572,6 +620,15 @@ final class AppModel {
         guard !urls.isEmpty else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
+        if urls.contains(where: \.isRemote) {
+            let server = ServerDirectory.server(urls.first?.remoteServerID)
+            pb.setString(urls.map { server?.publicAddress($0.remotePath) ?? $0.absoluteString }.joined(separator: "\n"), forType: .string)
+            remoteClip = (urls, cut, pb.changeCount)
+            cutState = nil
+            showToast("\(cut ? "Cut" : "Copied") \(urls.count) item\(urls.count == 1 ? "" : "s") — paste into any pane", symbol: cut ? "scissors" : "doc.on.doc.fill")
+            return
+        }
+        remoteClip = nil
         pb.writeObjects(urls as [NSURL])
         cutState = cut ? (urls, pb.changeCount) : nil
         showToast("\(cut ? "Cut" : "Copied") \(urls.count) item\(urls.count == 1 ? "" : "s")", symbol: cut ? "scissors" : "doc.on.doc.fill")
@@ -580,6 +637,11 @@ final class AppModel {
     func paste() {
         if editingText { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil); return }
         let pb = NSPasteboard.general
+        if let clip = remoteClip, clip.changeCount == pb.changeCount {
+            transfer(clip.urls, to: activeTab.url, kind: clip.cut ? .move : .copy)
+            if clip.cut { remoteClip = nil }
+            return
+        }
         guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty else { return }
         let isCut = cutState.map { $0.changeCount == pb.changeCount } ?? false
         transfer(urls, to: activeTab.url, kind: isCut ? .move : .copy)
@@ -593,7 +655,11 @@ final class AppModel {
 
     func copyPath(_ urls: [URL]? = nil, nameOnly: Bool = false) {
         let urls = urls ?? (activeTab.selectedURLs.isEmpty ? [activeTab.url] : activeTab.selectedURLs)
-        let s = urls.map { nameOnly ? $0.lastPathComponent : $0.path }.joined(separator: "\n")
+        let s = urls.map { u in
+            if nameOnly { return u.lastPathComponent }
+            if u.isRemote { return u.abbreviatedPath }
+            return u.path
+        }.joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(s, forType: .string)
         showToast(nameOnly ? "Copied name" : "Copied path", symbol: "link")
@@ -602,8 +668,15 @@ final class AppModel {
     // MARK: Drops
 
     func handleDrop(_ urls: [URL], into dest: URL) -> Bool {
-        let urls = urls.filter { $0.isFileURL }
+        let urls = urls.filter { $0.isFileURL || $0.isRemote }
         guard !urls.isEmpty else { return false }
+        if dest.isRemote || urls.contains(where: \.isRemote) {
+            let flags = NSEvent.modifierFlags
+            let sameServer = urls.allSatisfy { $0.remoteServerID != nil && $0.remoteServerID == dest.remoteServerID }
+            let move = flags.contains(.command) || (!flags.contains(.option) && sameServer)
+            transfer(urls, to: dest, kind: move ? .move : .copy)
+            return true
+        }
         let flags = NSEvent.modifierFlags
         let kind: TransferKind
         let drag = Pref.value(Pref.dragDefault, DragDefault.automatic)
@@ -626,10 +699,19 @@ final class AppModel {
 
     func revealInFinder(_ urls: [URL]? = nil) {
         let urls = urls ?? (activeTab.selectedURLs.isEmpty ? [activeTab.url] : activeTab.selectedURLs)
+        if urls.contains(where: \.isRemote) { notOnServers("Reveal in Finder"); return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
 
     func openTerminal(at url: URL? = nil) {
+        if let s = activeTab.server, url?.isRemote ?? true {
+            // SFTP servers: open an SSH session in the default terminal.
+            guard s.kind == .sftp, let ssh = URL(string: "ssh://\(s.user.isEmpty ? "" : s.user + "@")\(s.host):\(s.port)") else {
+                notOnServers("Terminal"); return
+            }
+            NSWorkspace.shared.open(ssh)
+            return
+        }
         var dir = url ?? activeTab.url
         if let u = url, !(FileItem(url: u)?.isDirectory ?? true) { dir = u.deletingLastPathComponent() }
         let chosen = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Pref.string(Pref.terminalApp))
@@ -639,11 +721,15 @@ final class AppModel {
 
     /// Opens the selected files in the text editor chosen in Settings › Advanced.
     func edit(_ urls: [URL]? = nil) {
-        let files = (urls.map { u in u.compactMap { FileItem(url: $0) } } ?? activeTab.selectedItems).filter { !$0.isDirectory }
+        let files = (urls.map { u in u.compactMap { knownItem($0) ?? FileItem(url: $0) } } ?? activeTab.selectedItems).filter { !$0.isDirectory }
         guard !files.isEmpty else { NSSound.beep(); return }
         let chosen = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Pref.string(Pref.editorApp))
         guard let editor = chosen ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit") else { return }
-        NSWorkspace.shared.open(files.map(\.url), withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
+        let remote = files.filter(\.isRemote)
+        if !remote.isEmpty { openRemote(remote, withApp: editor) }
+        let local = files.filter { !$0.isRemote }
+        guard !local.isEmpty else { return }
+        NSWorkspace.shared.open(local.map(\.url), withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
     }
 
     func getInfo() {
@@ -749,6 +835,20 @@ final class AppModel {
             .init(id: "fav", title: "Add Current Folder to Favorites", symbol: "star") { [unowned self] in addFavorite(activeTab.url) },
             .init(id: "settings", title: "Settings…", symbol: "gearshape", shortcut: "⌘,") { AppModel.openSettings() },
         ]
+        c += [
+            .init(id: "server.add", title: "Add Server…", subtitle: "SFTP, WebDAV or S3", symbol: "network.badge.shield.half.filled") { [unowned self] in addServer() },
+            .init(id: "transfers", title: "Show Transfers", symbol: "arrow.up.arrow.down.circle") { TransferQueue.shared.showPanel = true },
+            .init(id: "sync", title: "Synchronize Folders…", subtitle: "Make the other pane match this one", symbol: "arrow.triangle.2.circlepath") { [unowned self] in startSync() },
+        ]
+        if activeTab.isRemote {
+            c.append(.init(id: "server.link", title: activeTab.server?.kind == .s3 ? "Copy Link" : "Copy Address", symbol: "link") { [unowned self] in copyRemoteLink() })
+            if let s = activeTab.server {
+                c.append(.init(id: "server.disconnect", title: "Disconnect from \(s.displayName)", symbol: "eject") { [unowned self] in Task { await disconnect(s) } })
+            }
+        }
+        for s in ServerStore.shared.servers {
+            c.append(.init(id: "server.\(s.id)", title: s.displayName, subtitle: s.publicAddress(s.initialPath), symbol: s.kind.symbol, category: "Server") { [unowned self] in connect(s) })
+        }
         for l in Layout.allCases {
             c.append(.init(id: "layout.\(l.rawValue)", title: "Layout: \(l.title)", symbol: l.symbol) { [unowned self] in withAnimation { layout = l } })
         }
