@@ -1,0 +1,127 @@
+import AppKit
+
+/// Developer-only hooks, driven by environment variables. They do nothing in normal use.
+///
+/// - `PARALLAX_SNAPSHOT=/path.png` — writes a snapshot of the main window after launch.
+/// - `PARALLAX_SETTINGS_SNAPSHOT=/dir` — opens Settings and writes `settings-<tab>.png` for every tab.
+/// - `PARALLAX_PRESET=opus|commander|finder` — applies a keyboard preset at launch.
+/// - `PARALLAX_MENUDUMP=1` — prints every menu item's shortcut to stdout.
+@MainActor
+enum DebugHooks {
+    static func run() {
+        let env = ProcessInfo.processInfo.environment
+        RemoteSelfTest.runIfRequested()
+        if let p = env["PARALLAX_PRESET"], let preset = KeymapPreset(rawValue: p) {
+            AppModel.current?.keymap.apply(preset)
+        }
+        if env["PARALLAX_DEMO_SERVERS"] != nil { demoServers(show: env["PARALLAX_SHOW"]) }
+        if let dir = env["PARALLAX_SNAPSHOT_ALL"] {
+            after(Double(env["PARALLAX_SNAPSHOT_DELAY"] ?? "") ?? 6) {
+                for (i, w) in NSApp.windows.filter({ $0.isVisible }).enumerated() {
+                    snapshot(w, to: "\(dir)/window-\(i)-\(type(of: w)).png")
+                }
+            }
+        }
+        if let path = env["PARALLAX_SNAPSHOT"] {
+            after(3.5) {
+                if let w = NSApp.windows.first(where: { $0.isVisible && $0.title != "" && !($0 is NSPanel) }) { snapshot(w, to: path) }
+            }
+        }
+        if env["PARALLAX_MENUDUMP"] != nil {
+            after(2.5) {
+                dumpMenu(NSApp.mainMenu, depth: 0); fflush(stdout)
+            }
+        }
+        if let dir = env["PARALLAX_SETTINGS_SNAPSHOT"] {
+            after(2) {
+                AppModel.openSettings()
+                let tabs = SettingsTab.allCases
+                for (i, tab) in tabs.enumerated() {
+                    after(1.0 + Double(i) * 1.4) {
+                        UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab")
+                    }
+                    after(1.9 + Double(i) * 1.4) {
+                        if let w = NSApp.windows.first(where: { $0.isVisible && $0 !== AppModel.current?.mainWindow && !($0 is NSPanel) && $0.frame.width < 1000 }) {
+                            snapshot(w, to: "\(dir)/settings-\(tab.rawValue).png")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Seeds the local test servers (see the Phase 2 notes) and opens one in the right pane.
+    /// `PARALLAX_SHOW=transfers|editor|sync|inspector` opens that UI afterwards.
+    private static func demoServers(show: String?) {
+        guard let app = AppModel.current else { return }
+        let store = ServerStore.shared
+        func add(_ name: String, _ kind: RemoteKind, _ port: Int, _ user: String, _ pass: String, _ path: String) -> RemoteServer {
+            if let s = store.servers.first(where: { $0.name == name }) { return s }
+            var s = RemoteServer()
+            s.name = name; s.kind = kind; s.host = "127.0.0.1"; s.port = port; s.user = user
+            s.useTLS = false; s.initialPath = path
+            store.save(s, password: pass)
+            return s
+        }
+        let sftp = add("Studio Web Server", .sftp, 2222, "px", "secret", "/")
+        _ = add("Team NAS (WebDAV)", .webdav, 8081, "px", "secret", "/")
+        _ = add("Media Bucket", .s3, 5001, "testing", "testing", "/")
+        after(0.8) {
+            app.layout = .dual
+            app.left.tab.navigate(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"))
+            app.right.tab.navigate(to: sftp.startURL)
+            app.activeSide = .right
+        }
+        guard let show else { return }
+        after(3) {
+            switch show {
+            case "transfers":
+                let big = FileManager.default.temporaryDirectory.appendingPathComponent("Final Cut Export.mov")
+                FileManager.default.createFile(atPath: big.path, contents: nil)
+                if let h = try? FileHandle(forWritingTo: big) { try? h.truncate(atOffset: 400_000_000); try? h.close() }
+                app.transfer([big], to: sftp.url("/Backups"), kind: .copy)
+                after(1.2) { if let j = TransferQueue.shared.jobs.first { TransferQueue.shared.pause(j) } }
+                app.transfer([URL(fileURLWithPath: "/etc/hosts")], to: sftp.url("/Website"), kind: .copy)
+                app.transfer([URL(fileURLWithPath: "/etc/shells")], to: sftp.url("/missing/folder"), kind: .copy)
+                after(1.5) { TransferQueue.shared.showPanel = true }
+            case "editor":
+                app.editServer(sftp)
+            case "sync":
+                app.left.tab.navigate(to: FileManager.default.temporaryDirectory)
+                app.activeSide = .left
+                after(1) { app.startSync() }
+            case "inspector":
+                app.showInspector = true
+                after(0.6) {
+                    if let i = app.right.tab.items.first(where: { $0.name == "Photos" }) { app.right.tab.setSelection([i.url]) }
+                }
+            default: break
+            }
+        }
+    }
+
+    private static func after(_ s: Double, _ f: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { MainActor.assumeIsolated { f() } }
+    }
+
+    static func snapshot(_ w: NSWindow, to path: String) {
+        guard let view = w.contentView?.superview ?? w.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    private static func dumpMenu(_ menu: NSMenu?, depth: Int) {
+        guard let menu else { return }
+        for item in menu.items where !item.isSeparatorItem {
+            var key = item.keyEquivalent
+            if let scalar = key.unicodeScalars.first, scalar.value >= 0xF704, scalar.value <= 0xF70F {
+                key = "F\(scalar.value - 0xF704 + 1)"
+            }
+            let m = item.keyEquivalentModifierMask
+            let mods = (m.contains(.control) ? "⌃" : "") + (m.contains(.option) ? "⌥" : "") + (m.contains(.shift) ? "⇧" : "") + (m.contains(.command) ? "⌘" : "")
+            print(String(repeating: "  ", count: depth) + item.title + (key.isEmpty ? "" : "\t[\(mods)\(key)]"))
+            if depth == 0 { dumpMenu(item.submenu, depth: 1) }
+        }
+    }
+}

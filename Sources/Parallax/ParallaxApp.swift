@@ -5,18 +5,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        // Debug: PARALLAX_SNAPSHOT=/path.png writes a snapshot of the main window after launch.
-        if let path = ProcessInfo.processInfo.environment["PARALLAX_SNAPSHOT"] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
-                guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
-                      let view = w.contentView?.superview ?? w.contentView,
-                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-                view.cacheDisplay(in: view.bounds, to: rep)
-                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
-            }
-        }
+        _ = ServerStore.shared
+        Pref.register()
+        Pref.value(Pref.appearance, AppearanceMode.system).apply()
+        DebugHooks.run()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let active = MainActor.assumeIsolated { TransferQueue.shared.activeJobs.count }
+        guard active > 0 else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Quit with \(active) transfer\(active == 1 ? "" : "s") in progress?"
+        alert.informativeText = "Unfinished transfers stop when Parallax quits. You can start them again later."
+        alert.addButton(withTitle: "Keep Running")
+        alert.addButton(withTitle: "Quit")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
 }
 
 @main
@@ -41,34 +46,36 @@ struct ParallaxApp: App {
     }
 }
 
-private func fkey(_ n: Int) -> KeyEquivalent {
-    KeyEquivalent(Character(UnicodeScalar(UInt32(NSF1FunctionKey + n - 1))!))
-}
-
 struct AppCommands: Commands {
     let app: AppModel
 
+    /// A menu item for a bindable command, using its current shortcut from the keymap.
+    private func item(_ a: ShortcutAction, _ title: String? = nil) -> some View {
+        Button(title ?? a.title) { app.perform(a) }
+            .keyboardShortcut(app.keymap.menuShortcut(a))
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Tab") { app.newTab() }.keyboardShortcut("t")
-            Button("New Folder") { app.newFolder() }.keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("New Empty File") { app.newFile() }.keyboardShortcut("n", modifiers: [.command, .option])
+            item(.newTab)
+            item(.newFolder)
+            item(.newFile)
             Divider()
-            Button("Open") { app.openSelection() }.keyboardShortcut(.downArrow)
-            Button("Quick Look") { app.toggleQuickLook() }.keyboardShortcut("y")
-            Button("Get Info") { app.getInfo() }.keyboardShortcut("i")
+            item(.open)
+            item(.edit)
+            item(.quickLook)
+            item(.inspector, "Get Info")
             Divider()
-            Button("Duplicate") { app.duplicate() }.keyboardShortcut("d")
-            Button("Compress") { app.compress() }
-            Button("Rename…") { if let i = app.activeTab.selectedItems.first { app.renameTarget = i } }
-                .keyboardShortcut("r", modifiers: [.command, .option])
-            Button("Batch Rename…") { app.showBatchRename = true }.keyboardShortcut("r", modifiers: [.command, .shift])
+            item(.duplicate)
+            item(.compress)
+            item(.rename, "Rename…")
+            item(.batchRename, "Batch Rename…")
             Divider()
-            Button("Move to Trash") { app.trash() }.keyboardShortcut(.delete)
-            Button("Delete Immediately…") { app.requestDeleteImmediately() }.keyboardShortcut(.delete, modifiers: [.command, .option])
+            item(.trash)
+            item(.deleteImmediately, "Delete Immediately…")
         }
         CommandGroup(replacing: .saveItem) {
-            Button("Close Tab") { app.closeTab() }.keyboardShortcut("w")
+            item(.closeTab)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { app.undo() }.keyboardShortcut("z")
@@ -81,62 +88,66 @@ struct AppCommands: Commands {
             Button("Select All") { app.selectAll() }.keyboardShortcut("a")
             Button("Invert Selection") { app.activeTab.invertSelection() }.keyboardShortcut("i", modifiers: [.command, .shift])
             Divider()
-            Button("Copy Path") { app.copyPath() }.keyboardShortcut("p", modifiers: [.command, .option])
+            item(.copyPath)
             Button("Copy Name") { app.copyPath(nameOnly: true) }
         }
         CommandGroup(before: .toolbar) {
-            Button("Command Palette…") { app.showPalette = true }.keyboardShortcut("k")
+            item(.palette, "Command Palette…")
             Divider()
-            Button("as List") { app.activeTab.viewMode = .list }.keyboardShortcut("1")
-            Button("as Icons") { app.activeTab.viewMode = .icons }.keyboardShortcut("2")
-            Button(app.activeTab.flatView ? "Exit Flat View" : "Flat View") { app.activeTab.setFlatView(!app.activeTab.flatView) }
-                .keyboardShortcut("f", modifiers: [.command, .option])
+            item(.listView, "as List")
+            item(.iconView, "as Icons")
+            item(.flatView, app.activeTab.flatView ? "Exit Flat View" : "Flat View")
             Divider()
             ForEach(Array(AppModel.Layout.allCases.enumerated()), id: \.element) { idx, l in
                 Button(l.title) { withAnimation { app.layout = l } }
                     .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: [.command, .option])
             }
             Divider()
-            Button(app.showHidden ? "Hide Hidden Files" : "Show Hidden Files") { app.toggleHidden() }
-                .keyboardShortcut(".", modifiers: [.command, .shift])
-            Button("Filter Items") { app.focusFilterToken += 1 }.keyboardShortcut("f")
-            Button("Calculate Folder Sizes") { app.calculateSizes() }.keyboardShortcut("s", modifiers: [.command, .option])
-            Button("Refresh") { app.refreshAll() }.keyboardShortcut("r")
+            item(.toggleHidden, app.showHidden ? "Hide Hidden Files" : "Show Hidden Files")
+            item(.filter)
+            item(.calcSizes)
+            item(.refresh)
             Divider()
         }
         CommandMenu("Go") {
-            Button("Back") { app.activeTab.goBack() }.keyboardShortcut("[")
-            Button("Forward") { app.activeTab.goForward() }.keyboardShortcut("]")
-            Button("Enclosing Folder") { app.activeTab.goUp() }.keyboardShortcut(.upArrow)
+            item(.back)
+            item(.forward)
+            item(.up)
             Divider()
             let home = FileManager.default.homeDirectoryForCurrentUser
-            Button("Home") { app.go(to: home) }.keyboardShortcut("h", modifiers: [.command, .shift])
+            item(.home)
             Button("Desktop") { app.go(to: home.appendingPathComponent("Desktop")) }.keyboardShortcut("d", modifiers: [.command, .shift])
             Button("Documents") { app.go(to: home.appendingPathComponent("Documents")) }.keyboardShortcut("o", modifiers: [.command, .shift])
             Button("Downloads") { app.go(to: home.appendingPathComponent("Downloads")) }.keyboardShortcut("l", modifiers: [.command, .option])
             Button("Applications") { app.go(to: URL(fileURLWithPath: "/Applications")) }.keyboardShortcut("a", modifiers: [.command, .shift])
             Button("Computer") { app.go(to: URL(fileURLWithPath: "/")) }.keyboardShortcut("c", modifiers: [.command, .shift])
             Divider()
-            Button("Go to Folder…") { app.editPathToken += 1 }.keyboardShortcut("g", modifiers: [.command, .shift])
+            Menu("Servers") {
+                ForEach(ServerStore.shared.servers) { srv in
+                    Button(srv.displayName) { app.connect(srv) }
+                }
+                if !ServerStore.shared.servers.isEmpty { Divider() }
+                Button("Add Server…") { app.addServer() }
+            }
+            Button("Add Server…") { app.addServer() }.keyboardShortcut("k", modifiers: [.command, .control])
+            Button("Show Transfers") { TransferQueue.shared.showPanel = true }
             Divider()
-            Button("Next Tab") { app.activePane.selectTab(offset: 1) }.keyboardShortcut("}", modifiers: [.command, .shift])
-            Button("Previous Tab") { app.activePane.selectTab(offset: -1) }.keyboardShortcut("{", modifiers: [.command, .shift])
+            item(.goToFolder, "Go to Folder…")
+            Divider()
+            item(.nextTab)
+            item(.previousTab)
         }
         CommandMenu("Pane") {
-            Button("Switch Active Pane  (Tab)") { app.switchPane() }
-            Button("Swap Panes") { app.swapPanes() }.keyboardShortcut("u")
-            Button("Same Folder in Other Pane") { app.sameFolderInOtherPane() }.keyboardShortcut("=")
-            Button("Compare Folders") { app.compareFolders() }.keyboardShortcut("c", modifiers: [.command, .option])
+            item(.switchPane)
+            item(.swapPanes)
+            item(.sameFolder)
+            item(.compare)
             Divider()
-            Button("Rename") { if let i = app.activeTab.selectedItems.first { app.renameTarget = i } }.keyboardShortcut(fkey(2), modifiers: [])
-            Button("Quick Look") { app.toggleQuickLook() }.keyboardShortcut(fkey(3), modifiers: [])
-            Button("Open") { app.openSelection() }.keyboardShortcut(fkey(4), modifiers: [])
-            Button("Copy to Other Pane") { app.copyToOther() }.keyboardShortcut(fkey(5), modifiers: [])
-            Button("Move to Other Pane") { app.moveToOther() }.keyboardShortcut(fkey(6), modifiers: [])
-            Button("New Folder") { app.newFolder() }.keyboardShortcut(fkey(7), modifiers: [])
-            Button("Move to Trash") { app.trash() }.keyboardShortcut(fkey(8), modifiers: [])
-            Button("Open Terminal Here") { app.openTerminal() }.keyboardShortcut(fkey(9), modifiers: [])
+            item(.copyToOther)
+            item(.moveToOther)
+            Button("Synchronize Folders…") { app.startSync() }
             Divider()
+            item(.terminal)
             Button("Add Current Folder to Favorites") { app.addFavorite(app.activeTab.url) }.keyboardShortcut("b", modifiers: [.command, .control])
             Button("Reveal in Finder") { app.revealInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift, .option])
         }

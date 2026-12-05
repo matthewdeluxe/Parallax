@@ -5,13 +5,19 @@ struct PaneView: View {
     @Environment(AppModel.self) private var app
     let pane: Pane
     var focus: FocusState<Pane.Side?>.Binding
+    @AppStorage(Pref.hideSingleTabBar) private var hideSingleTabBar = false
+    @AppStorage(Pref.dimInactivePane) private var dimInactive = true
+    @AppStorage(Pref.showStatusBar) private var showStatusBar = true
 
     private var isActive: Bool { app.activeSide == pane.side }
+    private var dimmed: Bool { dimInactive && app.isDual && !isActive }
 
     var body: some View {
         let tab = pane.tab
         VStack(spacing: 0) {
-            TabStrip(pane: pane, isActive: isActive)
+            if !(hideSingleTabBar && pane.tabs.count == 1) {
+                TabStrip(pane: pane, isActive: isActive)
+            }
             NavBar(tab: tab, isActive: isActive)
             Divider()
             ZStack {
@@ -41,8 +47,10 @@ struct PaneView: View {
                 }
             }
             .id(tab.id)
-            Divider()
-            StatusBar(tab: tab)
+            if showStatusBar {
+                Divider()
+                StatusBar(tab: tab)
+            }
         }
         .background(Color(nsColor: .textBackgroundColor))
         .overlay(alignment: .top) {
@@ -51,7 +59,9 @@ struct PaneView: View {
                 .frame(height: 2)
                 .animation(.easeOut(duration: 0.2), value: isActive)
         }
-        .saturation(isActive || !app.isDual ? 1 : 0.85)
+        .saturation(dimmed ? 0.55 : 1)
+        .brightness(dimmed ? -0.03 : 0)
+        .animation(.easeOut(duration: 0.15), value: dimmed)
         .simultaneousGesture(TapGesture().onEnded { app.activate(pane.side) })
     }
 }
