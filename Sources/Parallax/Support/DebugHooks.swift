@@ -6,9 +6,13 @@ import AppKit
 /// - `PARALLAX_SETTINGS_SNAPSHOT=/dir` — opens Settings and writes `settings-<tab>.png` for every tab.
 /// - `PARALLAX_PRESET=opus|commander|finder` — applies a keyboard preset at launch.
 /// - `PARALLAX_MENUDUMP=1` — prints every menu item's shortcut to stdout.
+/// - `PARALLAX_HIDE_HOME=1` — leaves the home folder out of the sidebar tree (for screenshots).
+/// - `PARALLAX_TERMINAL="command"` — opens the terminal drawer and runs a command in it.
 /// - `PARALLAX_LEFT=/path`, `PARALLAX_RIGHT=/path` — point a pane somewhere; `/a/b.zip/inner` opens inside the archive.
 @MainActor
 enum DebugHooks {
+    nonisolated static var hideHome: Bool { ProcessInfo.processInfo.environment["PARALLAX_HIDE_HOME"] != nil }
+
     static func run() {
         let env = ProcessInfo.processInfo.environment
         RemoteSelfTest.runIfRequested()
@@ -21,6 +25,13 @@ enum DebugHooks {
         for (key, side) in [("PARALLAX_LEFT", Pane.Side.left), ("PARALLAX_RIGHT", .right)] {
             guard let path = env[key], let app = AppModel.current else { continue }
             app.pane(side).tab.navigate(to: location(path))
+            if let v = env[key + "_VIEW"].flatMap(ViewMode.init(rawValue:)) { app.pane(side).tab.viewMode = v }
+        }
+        if let cmd = env["PARALLAX_TERMINAL"], let app = AppModel.current {
+            after(0.8) {
+                app.toggleTerminal()
+                after(1.2) { if !cmd.isEmpty { TerminalSession.shared.send(cmd + "\r") } }
+            }
         }
         if env["PARALLAX_DEMO_SERVERS"] != nil { demoServers(show: env["PARALLAX_SHOW"]) }
         if let dir = env["PARALLAX_SNAPSHOT_ALL"] {
