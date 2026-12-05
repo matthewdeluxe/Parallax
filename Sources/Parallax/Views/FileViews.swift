@@ -1,0 +1,331 @@
+import SwiftUI
+import AppKit
+
+// MARK: - List (table) view
+
+struct FileTableView: View {
+    @Environment(AppModel.self) private var app
+    @Bindable var tab: BrowserTab
+    let side: Pane.Side
+    var focus: FocusState<Pane.Side?>.Binding
+    @State private var columns = TableColumnCustomization<FileItem>()
+    @State private var dropTargeted = false
+
+    var body: some View {
+        Table(of: FileItem.self, selection: $tab.selection, sortOrder: Binding(get: { tab.sortOrder }, set: { tab.setSort($0) }), columnCustomization: $columns) {
+            TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
+                NameCell(item: item, flat: tab.flatView, sizing: tab.sizing.contains(item.url))
+            }
+            .width(min: 140, ideal: 210)
+            .customizationID("name")
+            .disabledCustomizationBehavior(.visibility)
+
+            TableColumn("Size", value: \.sortSize) { item in
+                Group {
+                    if tab.sizing.contains(item.url) {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Text(item.displaySize)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .monospacedDigit()
+                .foregroundStyle(item.isDirectory && item.folderSize == nil ? .tertiary : .secondary)
+            }
+            .width(min: 54, ideal: 70, max: 110)
+            .customizationID("size")
+
+            TableColumn("Kind", value: \.kind) { item in
+                Text(item.kind).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .width(min: 50, ideal: 80)
+            .customizationID("kind")
+
+            TableColumn("Date Modified", value: \.modified) { item in
+                Text(Fmt.date.string(from: item.modified)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            }
+            .width(min: 80, ideal: 120)
+            .customizationID("modified")
+
+            TableColumn("Date Created", value: \.created) { item in
+                Text(Fmt.date.string(from: item.created)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            }
+            .width(min: 80, ideal: 120)
+            .customizationID("created")
+            .defaultVisibility(.hidden)
+
+            TableColumn("Extension", value: \.ext) { item in
+                Text(item.ext.uppercased()).foregroundStyle(.secondary).font(.system(size: 11, design: .monospaced))
+            }
+            .width(min: 40, ideal: 60, max: 90)
+            .customizationID("ext")
+            .defaultVisibility(.hidden)
+        } rows: {
+            ForEach(tab.visible) { item in
+                TableRow(item)
+                    .itemProvider { NSItemProvider(object: item.url as NSURL) }
+            }
+        }
+        .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .focused(focus, equals: side)
+        .contextMenu(forSelectionType: URL.self) { urls in
+            FileContextMenu(urls: Array(urls), tab: tab)
+        } primaryAction: { urls in
+            app.open(urls, in: tab)
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            app.handleDrop(urls, into: tab.url)
+        } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Color.accentColor, lineWidth: 2.5)
+                    .background(Color.accentColor.opacity(0.06))
+                    .padding(2)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+struct NameCell: View {
+    let item: FileItem
+    let flat: Bool
+    let sizing: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(nsImage: IconCache.shared.icon(for: item))
+                .resizable()
+                .frame(width: 17, height: 17)
+            Text(flat ? item.relativePath : item.name)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if item.isSymlink {
+                Image(systemName: "arrow.turn.up.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            if !item.tags.isEmpty {
+                HStack(spacing: -3) {
+                    ForEach(item.tags.prefix(3), id: \.self) { t in
+                        Circle()
+                            .fill(FinderTag.color(for: t))
+                            .frame(width: 8, height: 8)
+                            .overlay(Circle().strokeBorder(Color(nsColor: .textBackgroundColor), lineWidth: 1))
+                    }
+                }
+            }
+        }
+        .opacity(item.isHidden ? 0.5 : 1)
+    }
+}
+
+// MARK: - Icon (grid) view
+
+struct FileGridView: View {
+    @Environment(AppModel.self) private var app
+    let tab: BrowserTab
+    let side: Pane.Side
+    var focus: FocusState<Pane.Side?>.Binding
+    @State private var anchor: URL?
+    @State private var dropTargeted = false
+
+    var body: some View {
+        let size = tab.iconSize
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: size + 34, maximum: size + 60), spacing: 6)], spacing: 8) {
+                ForEach(tab.visible) { item in
+                    GridCell(item: item, size: size, selected: tab.selection.contains(item.url))
+                        .onTapGesture(count: 2) { app.open([item.url], in: tab) }
+                        .simultaneousGesture(TapGesture().onEnded { select(item) })
+                        .onDrag { NSItemProvider(object: item.url as NSURL) }
+                        .contextMenu {
+                            let urls = tab.selection.contains(item.url) ? Array(tab.selection) : [item.url]
+                            FileContextMenu(urls: urls, tab: tab)
+                        }
+                        .dropDestination(for: URL.self) { urls, _ in
+                            guard item.isDirectory else { return false }
+                            return app.handleDrop(urls, into: item.navigationURL)
+                        }
+                }
+            }
+            .padding(12)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .contentShape(Rectangle())
+        .onTapGesture { tab.setSelection([]); app.activate(side) }
+        .focusable()
+        .focusEffectDisabled()
+        .focused(focus, equals: side)
+        .contextMenu { FileContextMenu(urls: [], tab: tab) }
+        .dropDestination(for: URL.self) { urls, _ in app.handleDrop(urls, into: tab.url) } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2.5).padding(2).allowsHitTesting(false)
+            }
+        }
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+            move(press.key)
+            return .handled
+        }
+    }
+
+    private func select(_ item: FileItem) {
+        app.activate(side)
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.command) {
+            var s = tab.selection
+            if s.contains(item.url) { s.remove(item.url) } else { s.insert(item.url) }
+            tab.setSelection(s)
+        } else if flags.contains(.shift), let a = anchor,
+                  let i = tab.visible.firstIndex(where: { $0.url == a }),
+                  let j = tab.visible.firstIndex(where: { $0.url == item.url }) {
+            tab.setSelection(Set(tab.visible[min(i, j)...max(i, j)].map(\.url)))
+            return
+        } else {
+            tab.setSelection([item.url])
+        }
+        anchor = item.url
+    }
+
+    private func move(_ key: KeyEquivalent) {
+        let items = tab.visible
+        guard !items.isEmpty else { return }
+        let cols = max(1, Int(((app.mainWindow?.frame.width ?? 900) / (app.isDual ? 2 : 1) - 240) / (tab.iconSize + 40)))
+        let current = items.firstIndex { tab.selection.contains($0.url) } ?? -1
+        var next = current
+        switch key {
+        case .leftArrow: next = current - 1
+        case .rightArrow: next = current + 1
+        case .upArrow: next = current - cols
+        case .downArrow: next = current < 0 ? 0 : current + cols
+        default: break
+        }
+        next = min(max(next, 0), items.count - 1)
+        tab.setSelection([items[next].url])
+        anchor = items[next].url
+    }
+}
+
+struct GridCell: View {
+    let item: FileItem
+    let size: CGFloat
+    let selected: Bool
+    @State private var hover = false
+
+    var body: some View {
+        VStack(spacing: 5) {
+            ThumbnailView(item: item, size: size)
+                .padding(5)
+                .background(
+                    RoundedRectangle(cornerRadius: 9)
+                        .fill(selected ? Color.primary.opacity(0.12) : (hover ? Color.primary.opacity(0.05) : .clear))
+                )
+            HStack(spacing: 3) {
+                if let t = item.tags.first {
+                    Circle().fill(FinderTag.color(for: t)).frame(width: 7, height: 7)
+                }
+                Text(item.name)
+                    .font(.system(size: 11.5))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(RoundedRectangle(cornerRadius: 4).fill(selected ? Color.accentColor : .clear))
+            .foregroundStyle(selected ? Color.white : Color.primary)
+        }
+        .frame(width: size + 34)
+        .opacity(item.isHidden ? 0.5 : 1)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .help(item.name)
+    }
+}
+
+// MARK: - Context menu
+
+struct FileContextMenu: View {
+    @Environment(AppModel.self) private var app
+    let urls: [URL]
+    let tab: BrowserTab
+
+    var body: some View {
+        if urls.isEmpty {
+            Button("New Folder") { app.newFolder() }
+            Button("New Empty File") { app.newFile() }
+            Button("Paste") { app.paste() }
+            Divider()
+            Button("Calculate Folder Sizes") { tab.calculateFolderSizes() }
+            Button(tab.flatView ? "Exit Flat View" : "Flat View") { tab.setFlatView(!tab.flatView) }
+            Button("Select All") { tab.selectAll() }
+            Divider()
+            Button("Open in Terminal") { app.openTerminal(at: tab.url) }
+            Button("Reveal in Finder") { app.revealInFinder([tab.url]) }
+            Button("Copy Path") { app.copyPath([tab.url]) }
+            Button("Add to Favorites") { app.addFavorite(tab.url) }
+        } else {
+            let items = tab.visible.filter { urls.contains($0.url) }
+            let single = items.count == 1 ? items.first : nil
+            Button("Open") { app.open(Set(urls), in: tab) }
+            if let s = single, !s.isDirectory {
+                Menu("Open With") {
+                    let apps = NSWorkspace.shared.urlsForApplications(toOpen: s.url).prefix(15)
+                    ForEach(Array(apps), id: \.self) { a in
+                        Button { app.open(s.url, withApp: a) } label: {
+                            Label { Text(a.deletingPathExtension().lastPathComponent) } icon: { Image(nsImage: IconCache.shared.icon(for: a)) }
+                        }
+                    }
+                }
+            }
+            if let s = single, s.isPackage {
+                Button("Show Package Contents") { tab.navigate(to: s.url) }
+            }
+            if let s = single, s.isDirectory {
+                Button("Open in New Tab") { app.activePane.newTab(url: s.navigationURL) }
+                if app.isDual {
+                    Button("Open in Other Pane") { app.otherTab.navigate(to: s.navigationURL) }
+                }
+            }
+            Divider()
+            Button("Quick Look") { tab.setSelection(Set(urls)); app.quickLookURL = urls.first }
+            Button("Get Info") { tab.setSelection(Set(urls)); app.showInspector = true }
+            Divider()
+            if app.isDual {
+                Button("Copy to Other Pane") { app.copyToOther(urls) }
+                Button("Move to Other Pane") { app.moveToOther(urls) }
+            }
+            Button("Copy") { app.copy(urls) }
+            Button("Cut") { app.copy(urls, cut: true) }
+            Button("Duplicate") { app.duplicate(urls) }
+            Button("Compress") { app.compress(urls) }
+            Divider()
+            if let s = single {
+                Button("Rename…") { app.renameTarget = s }
+            }
+            Button("Batch Rename…") { tab.setSelection(Set(urls)); app.showBatchRename = true }
+            Menu("Tags") {
+                ForEach(FinderTag.allCases) { t in
+                    Button { app.setTag(t, on: urls) } label: {
+                        Label(t.rawValue, systemImage: "circle.fill")
+                    }
+                    .tint(t.color)
+                }
+            }
+            Divider()
+            Button("Copy Path") { app.copyPath(urls) }
+            Button("Copy Name") { app.copyPath(urls, nameOnly: true) }
+            Button("Reveal in Finder") { app.revealInFinder(urls) }
+            Button("Open in Terminal") { app.openTerminal(at: urls[0]) }
+            if let s = single, s.isDirectory {
+                Button("Add to Favorites") { app.addFavorite(s.navigationURL) }
+                Button("Calculate Size") { tab.calculateFolderSizes(only: [s.url]) }
+            }
+            Divider()
+            Button("Move to Trash") { app.trash(urls) }
+            Button("Delete Immediately…") { app.requestDeleteImmediately(urls) }
+        }
+    }
+}

@@ -1,0 +1,301 @@
+import Foundation
+import SwiftUI
+
+enum ViewMode: String, CaseIterable, Identifiable {
+    case list, icons
+    var id: String { rawValue }
+    var symbol: String { self == .list ? "list.bullet" : "square.grid.2x2" }
+    var title: String { self == .list ? "List" : "Icons" }
+}
+
+/// Watches a directory for changes using a kqueue-backed dispatch source.
+final class DirectoryWatcher {
+    private var source: DispatchSourceFileSystemObject?
+
+    init?(url: URL, onChange: @escaping () -> Void) {
+        let fd = open(url.path, O_EVTONLY)
+        guard fd >= 0 else { return nil }
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd, eventMask: [.write, .rename, .delete, .extend, .attrib, .link], queue: .main)
+        src.setEventHandler(handler: onChange)
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        source = src
+    }
+
+    deinit { source?.cancel() }
+}
+
+/// One browsing location (a tab inside a pane), with its own history, filter, sort and view mode.
+@Observable @MainActor
+final class BrowserTab: Identifiable {
+    let id = UUID()
+    private(set) var url: URL
+    private(set) var items: [FileItem] = []
+    private(set) var visible: [FileItem] = []
+    var selection: Set<URL> = []
+    private(set) var sortOrder: [KeyPathComparator<FileItem>] = [KeyPathComparator(\FileItem.name, comparator: .localizedStandard)]
+    private(set) var filter: String = ""
+    private(set) var showHidden: Bool
+    private(set) var flatView = false
+    var foldersFirst = true
+    var viewMode: ViewMode = .list
+    var iconSize: Double = 64
+    private(set) var isLoading = false
+    private(set) var error: String?
+    private(set) var sizing: Set<URL> = []
+    private(set) var volumeFree: Int64?
+    private(set) var volumeTotal: Int64?
+
+    private var back: [URL] = []
+    private var fwd: [URL] = []
+
+    @ObservationIgnored private var watcher: DirectoryWatcher?
+    @ObservationIgnored private var loadToken = UUID()
+    @ObservationIgnored private var reloadTask: Task<Void, Never>?
+    @ObservationIgnored var onNavigate: ((URL) -> Void)?
+
+    init(url: URL, showHidden: Bool, foldersFirst: Bool = true) {
+        self.url = url.standardizedFileURL
+        self.showHidden = showHidden
+        self.foldersFirst = foldersFirst
+        load(selecting: nil, preserve: false)
+    }
+
+    var title: String { url.isRoot ? (url.displayName) : url.displayName }
+    var canGoBack: Bool { !back.isEmpty }
+    var canGoForward: Bool { !fwd.isEmpty }
+    var canGoUp: Bool { !url.isRoot }
+
+    var selectedItems: [FileItem] { visible.filter { selection.contains($0.url) } }
+    var selectedURLs: [URL] { selectedItems.map(\.url) }
+
+    // MARK: Navigation
+
+    func navigate(to target: URL, select: URL? = nil) {
+        let u = target.standardizedFileURL
+        guard u != url else { if let select { selection = [select] }; return }
+        back.append(url)
+        fwd.removeAll()
+        go(to: u, selecting: select)
+    }
+
+    func goBack() {
+        guard let u = back.popLast() else { return }
+        fwd.append(url)
+        go(to: u, selecting: url)
+    }
+
+    func goForward() {
+        guard let u = fwd.popLast() else { return }
+        back.append(url)
+        go(to: u, selecting: nil)
+    }
+
+    func goUp() {
+        guard canGoUp else { return }
+        navigate(to: url.deletingLastPathComponent(), select: url)
+    }
+
+    private func go(to u: URL, selecting: URL?) {
+        url = u
+        selection = []
+        filter = ""
+        flatView = false
+        items = []
+        visible = []
+        load(selecting: selecting, preserve: false)
+        onNavigate?(u)
+    }
+
+    // MARK: Loading
+
+    func reload() { load(selecting: nil, preserve: true) }
+
+    private func scheduleReload() {
+        reloadTask?.cancel()
+        reloadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            self?.reload()
+        }
+    }
+
+    private func load(selecting: URL?, preserve: Bool) {
+        let target = url
+        let token = UUID()
+        loadToken = token
+        isLoading = true
+        error = nil
+        if !preserve || watcher == nil {
+            watcher = DirectoryWatcher(url: target) { [weak self] in self?.scheduleReload() }
+        }
+        let flat = flatView
+        let vals = try? target.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey])
+        volumeFree = vals?.volumeAvailableCapacityForImportantUsage ?? vals?.volumeAvailableCapacity.map(Int64.init)
+        volumeTotal = vals?.volumeTotalCapacity.map(Int64.init)
+
+        Task.detached(priority: .userInitiated) {
+            let result = BrowserTab.read(target, flat: flat)
+            await MainActor.run { [weak self] in
+                guard let self, self.loadToken == token else { return }
+                self.isLoading = false
+                switch result {
+                case .success(var newItems):
+                    if preserve {
+                        let sizes = Dictionary(self.items.compactMap { i in i.folderSize.map { (i.url, $0) } }, uniquingKeysWith: { a, _ in a })
+                        for i in newItems.indices { newItems[i].folderSize = sizes[newItems[i].url] }
+                        let urls = Set(newItems.map(\.url))
+                        self.selection = self.selection.intersection(urls)
+                    }
+                    self.items = newItems
+                    if let selecting, urls(newItems).contains(selecting) { self.selection = [selecting] }
+                case .failure(let err):
+                    self.items = []
+                    self.error = err.localizedDescription
+                }
+                self.recompute()
+            }
+        }
+    }
+
+    private func urls(_ items: [FileItem]) -> Set<URL> { Set(items.map(\.url)) }
+
+    nonisolated static func read(_ url: URL, flat: Bool) -> Result<[FileItem], Error> {
+        let fm = FileManager.default
+        do {
+            if flat {
+                var out: [FileItem] = []
+                guard let e = fm.enumerator(at: url, includingPropertiesForKeys: FileItem.keys, options: [.skipsPackageDescendants], errorHandler: { _, _ in true }) else { return .success([]) }
+                while let obj = e.nextObject() {
+                    guard let f = obj as? URL, let item = FileItem(url: f, relativeTo: url) else { continue }
+                    if item.isHidden && item.isDirectory { e.skipDescendants() }
+                    if !item.isDirectory { out.append(item) }
+                    if out.count >= 50_000 { break }
+                }
+                return .success(out)
+            }
+            let contents = try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: FileItem.keys, options: [])
+            return .success(contents.compactMap { FileItem(url: $0) })
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    // MARK: View state
+
+    func setSort(_ order: [KeyPathComparator<FileItem>]) { sortOrder = order; recompute() }
+    func setFilter(_ f: String) { filter = f; recompute() }
+    func setShowHidden(_ v: Bool) { showHidden = v; recompute() }
+    func setFoldersFirst(_ v: Bool) { foldersFirst = v; recompute() }
+
+    func setFlatView(_ v: Bool) {
+        guard v != flatView else { return }
+        flatView = v
+        selection = []
+        items = []
+        visible = []
+        load(selecting: nil, preserve: false)
+    }
+
+    func recompute() {
+        var list = items
+        if !showHidden { list = list.filter { !$0.isHidden } }
+        let f = filter.trimmingCharacters(in: .whitespaces)
+        if !f.isEmpty {
+            if f.contains("*") || f.contains("?") {
+                let pred = NSPredicate(format: "SELF LIKE[cd] %@", f)
+                list = list.filter { pred.evaluate(with: $0.name) }
+            } else {
+                list = list.filter { $0.relativePath.localizedCaseInsensitiveContains(f) }
+            }
+        }
+        list.sort(using: sortOrder)
+        if foldersFirst {
+            list = list.filter(\.isDirectory) + list.filter { !$0.isDirectory }
+        }
+        visible = list
+    }
+
+    // MARK: Folder sizes
+
+    func calculateFolderSizes(only subset: Set<URL>? = nil) {
+        let targets = items.filter { $0.isDirectory && (subset == nil || subset!.contains($0.url)) }.map(\.url)
+        guard !targets.isEmpty else { return }
+        sizing.formUnion(targets)
+        Task.detached(priority: .utility) { [weak self] in
+            for t in targets {
+                let s = FolderSizer.size(of: t)
+                await MainActor.run { self?.setFolderSize(t, s) }
+            }
+        }
+    }
+
+    private func setFolderSize(_ u: URL, _ s: Int64) {
+        sizing.remove(u)
+        if let i = items.firstIndex(where: { $0.url == u }) {
+            items[i].folderSize = s
+            recompute()
+        }
+    }
+
+    func selectAll() { selection = Set(visible.map(\.url)) }
+    func invertSelection() { selection = Set(visible.map(\.url)).subtracting(selection) }
+
+    func selectMatching(_ pattern: String) {
+        let pred = NSPredicate(format: "SELF LIKE[cd] %@", pattern)
+        selection = Set(visible.filter { pred.evaluate(with: $0.name) }.map(\.url))
+    }
+
+    func setSelection(_ urls: Set<URL>) { selection = urls }
+}
+
+/// A pane holds a set of tabs (left or right lister in dual mode).
+@Observable @MainActor
+final class Pane: Identifiable {
+    enum Side: String { case left, right }
+    let side: Side
+    var tabs: [BrowserTab]
+    var activeTabID: UUID
+    @ObservationIgnored var makeTab: (URL) -> BrowserTab
+
+    var id: String { side.rawValue }
+
+    init(side: Side, urls: [URL], makeTab: @escaping (URL) -> BrowserTab) {
+        self.side = side
+        self.makeTab = makeTab
+        let t = (urls.isEmpty ? [FileManager.default.homeDirectoryForCurrentUser] : urls).map(makeTab)
+        self.tabs = t
+        self.activeTabID = t[0].id
+    }
+
+    var tab: BrowserTab { tabs.first { $0.id == activeTabID } ?? tabs[0] }
+
+    @discardableResult
+    func newTab(url: URL) -> BrowserTab {
+        let t = makeTab(url)
+        if let i = tabs.firstIndex(where: { $0.id == activeTabID }) {
+            tabs.insert(t, at: i + 1)
+        } else {
+            tabs.append(t)
+        }
+        activeTabID = t.id
+        return t
+    }
+
+    func closeTab(_ id: UUID) {
+        guard tabs.count > 1, let i = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs.remove(at: i)
+        if activeTabID == id { activeTabID = tabs[min(i, tabs.count - 1)].id }
+    }
+
+    func closeOthers(_ id: UUID) {
+        tabs.removeAll { $0.id != id }
+        activeTabID = id
+    }
+
+    func selectTab(offset: Int) {
+        guard let i = tabs.firstIndex(where: { $0.id == activeTabID }) else { return }
+        activeTabID = tabs[(i + offset + tabs.count) % tabs.count].id
+    }
+}
