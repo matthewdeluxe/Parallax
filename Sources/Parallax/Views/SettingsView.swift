@@ -3,7 +3,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, appearance, panes, operations, connections, workspaces, keyboard, advanced
+    case general, appearance, panes, operations, connections, workspaces, commands, keyboard, advanced
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -13,6 +13,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .operations: "File Operations"
         case .connections: "Connections"
         case .workspaces: "Workspaces"
+        case .commands: "Commands"
         case .keyboard: "Keyboard"
         case .advanced: "Advanced"
         }
@@ -25,6 +26,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .operations: "doc.on.doc"
         case .connections: "network"
         case .workspaces: "square.stack.3d.up"
+        case .commands: "terminal"
         case .keyboard: "keyboard"
         case .advanced: "slider.horizontal.3"
         }
@@ -37,6 +39,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .operations: 560
         case .connections: 640
         case .workspaces: 480
+        case .commands: 560
         case .keyboard: 680
         case .advanced: 680
         }
@@ -58,7 +61,7 @@ struct SettingsView: View {
                     .tag(t.rawValue)
             }
         }
-        .frame(width: 660, height: current.height)
+        .frame(width: 760, height: current.height)
         .animation(.snappy(duration: 0.2), value: tab)
         .tint(a == .system ? nil : a.color)
         .accentColor(a == .system ? nil : a.color)
@@ -72,6 +75,7 @@ struct SettingsView: View {
         case .operations: OperationsSettings()
         case .connections: ConnectionsSettings()
         case .workspaces: WorkspacesSettings()
+        case .commands: CommandsSettings()
         case .keyboard: KeyboardSettings()
         case .advanced: AdvancedSettings()
         }

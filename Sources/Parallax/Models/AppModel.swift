@@ -55,6 +55,16 @@ final class AppModel {
     /// The terminal drawer under the panes.
     var showTerminal = false
     var showSaveWorkspace = false
+    /// The Search sheet, prefilled from this spec.
+    var searchDraft: SearchDraft?
+    /// Disk Usage sheet for this folder.
+    var diskUsageRoot: DiskUsageRequest?
+    /// Find Duplicates sheet.
+    var duplicatesRequest: DuplicatesRequest?
+    /// Both panes move together.
+    var linkedPanes = false
+    /// Output of a custom command, shown in a sheet.
+    var commandOutput: CommandOutput?
     var showPalette = false
     var showBatchRename = false
     var renameTarget: FileItem?
@@ -106,6 +116,7 @@ final class AppModel {
             case .folders: return [existing(Pref.string(folderKey), fallback)]
             case .restore:
                 let urls = (d.stringArray(forKey: sessionKey) ?? []).compactMap { s -> URL? in
+                    if s.hasPrefix(SearchSpec.scheme + "://") { return URL(string: s) }
                     if s.hasPrefix(RemoteURL.scheme + "://") {
                         if let u = URL(string: s), let a = u.archiveFile {
                             return FileManager.default.fileExists(atPath: a.path) ? u : nil
@@ -126,10 +137,10 @@ final class AppModel {
         for pane in [left, right] {
             pane.makeTab = { [weak self] url in
                 let t = BrowserTab(url: url, showHidden: self?.showHidden ?? false)
-                t.onNavigate = { [weak self] u in self?.didNavigate(to: u) }
+                t.onNavigate = { [weak self, weak t] u in self?.didNavigate(to: u, in: t) }
                 return t
             }
-            for t in pane.tabs { t.onNavigate = { [weak self] u in self?.didNavigate(to: u) } }
+            for t in pane.tabs { t.onNavigate = { [weak self, weak t] u in self?.didNavigate(to: u, in: t) } }
         }
         AppModel.current = self
     }
@@ -156,8 +167,9 @@ final class AppModel {
 
     // MARK: Session
 
-    private func didNavigate(to url: URL) {
-        guard !url.isRemote else { saveSession(); return }
+    private func didNavigate(to url: URL, in tab: BrowserTab?) {
+        if let tab { followLinked(tab, to: url) }
+        guard !url.isRemote, !url.isSearch else { saveSession(); return }
         recents.removeAll { $0 == url }
         recents.insert(url, at: 0)
         if recents.count > 15 { recents.removeLast(recents.count - 15) }
@@ -166,7 +178,7 @@ final class AppModel {
     }
 
     func saveSession() {
-        func key(_ u: URL) -> String { u.isRemote ? u.absoluteString : u.path }
+        func key(_ u: URL) -> String { u.isRemote || u.isSearch ? u.absoluteString : u.path }
         UserDefaults.standard.set(left.tabs.map { key($0.url) }, forKey: "session.left")
         UserDefaults.standard.set(right.tabs.map { key($0.url) }, forKey: "session.right")
     }
@@ -186,7 +198,7 @@ final class AppModel {
     // MARK: Navigation
 
     func go(to url: URL) {
-        if url.isRemote { activeTab.navigate(to: url); return }
+        if url.isRemote || url.isSearch { activeTab.navigate(to: url); return }
         var isDir: ObjCBool = false
         let u = url.standardizedFileURL
         guard FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir) else {
@@ -360,6 +372,7 @@ final class AppModel {
     }
 
     func transfer(_ urls: [URL], to dest: URL, kind: TransferKind) {
+        if dest.isSearch { notInSearch("Copying and moving"); return }
         if dest.isRemote || urls.contains(where: \.isRemote) { remoteTransfer(urls, to: dest, kind: kind); return }
         let urls = urls.filter { u in
             // Never copy/move a folder into itself.
@@ -442,10 +455,12 @@ final class AppModel {
         if Pref.bool(Pref.confirmTrash) { trashPrompt = DeletePrompt(urls: urls) } else { trash(urls) }
     }
 
-    func trash(_ urls: [URL]? = nil) {
+    /// Moves items to the Trash (undoable) and returns the ones that moved.
+    @discardableResult
+    func trash(_ urls: [URL]? = nil) -> [URL] {
         let urls = target(urls)
-        guard !urls.isEmpty else { return }
-        if urls.contains(where: \.isRemote) { deletePrompt = DeletePrompt(urls: urls); return }
+        guard !urls.isEmpty else { return [] }
+        if urls.contains(where: \.isRemote) { deletePrompt = DeletePrompt(urls: urls); return [] }
         var moved: [(original: URL, trash: URL)] = []
         var failed: [String] = []
         for u in urls {
@@ -464,6 +479,7 @@ final class AppModel {
         }
         if !failed.isEmpty { showToast("Couldn’t trash \(failed.joined(separator: ", "))", symbol: "exclamationmark.triangle.fill") }
         refreshAll()
+        return moved.map(\.original)
     }
 
     func requestDeleteImmediately(_ urls: [URL]? = nil) {
@@ -481,6 +497,7 @@ final class AppModel {
     }
 
     func newFolder() {
+        if activeTab.isSearch { notInSearch("New Folder"); return }
         if activeTab.isRemote { newRemoteItem(folder: true); return }
         let dest = Naming.uniqueURL(for: activeTab.url.appendingPathComponent("untitled folder"))
         do {
@@ -491,6 +508,7 @@ final class AppModel {
     }
 
     func newFile() {
+        if activeTab.isSearch { notInSearch("New File"); return }
         if activeTab.isRemote { newRemoteItem(folder: false); return }
         let dest = Naming.uniqueURL(for: activeTab.url.appendingPathComponent("untitled.txt"))
         if FileManager.default.createFile(atPath: dest.path, contents: Data()) {
@@ -693,6 +711,7 @@ final class AppModel {
     // MARK: Drops
 
     func handleDrop(_ urls: [URL], into dest: URL) -> Bool {
+        if dest.isSearch { return false }
         let urls = urls.filter { $0.isFileURL || $0.isRemote }
         guard !urls.isEmpty else { return false }
         if dest.isRemote || urls.contains(where: \.isRemote) {
@@ -842,6 +861,10 @@ final class AppModel {
         case .iconView: activeTab.viewMode = .icons
         case .inspector: getInfo()
         case .terminal: openTerminal()
+        case .search: startSearch()
+        case .diskUsage: showDiskUsage()
+        case .findDuplicates: findDuplicates()
+        case .linkPanes: toggleLinkedPanes()
         }
     }
 
@@ -856,7 +879,8 @@ final class AppModel {
             case .flatView: activeTab.flatView ? "Exit Flat View" : "Flat View (show all files in subfolders)"
             case .toggleHidden: showHidden ? "Hide Hidden Files" : "Show Hidden Files"
             case .compare: "Compare Folders (select differences)"
-            case .rename, .batchRename, .goToFolder, .deleteImmediately: a.title + "…"
+            case .rename, .batchRename, .goToFolder, .deleteImmediately, .search, .diskUsage, .findDuplicates: a.title + "…"
+            case .linkPanes: linkedPanes ? "Unlink Panes" : "Link Panes (mirror folder moves)"
             default: a.title
             }
             return PaletteCommand(id: a.rawValue, title: title, symbol: a.symbol, shortcut: shortcutLabel(a)) { [unowned self] in perform(a) }
@@ -880,6 +904,9 @@ final class AppModel {
             if let s = activeTab.server {
                 c.append(.init(id: "server.disconnect", title: "Disconnect from \(s.displayName)", symbol: "eject") { [unowned self] in Task { await disconnect(s) } })
             }
+        }
+        for cmd in CommandStore.shared.enabled {
+            c.append(.init(id: "command.\(cmd.id)", title: cmd.name, subtitle: "Custom command", symbol: cmd.symbol, category: "Command") { [unowned self] in run(cmd) })
         }
         c.append(.init(id: "terminal.drawer", title: showTerminal ? "Hide Terminal Drawer" : "Show Terminal Drawer",
                        subtitle: "A shell that follows the active pane", symbol: "terminal", shortcut: "⌃`") { [unowned self] in toggleTerminal() })

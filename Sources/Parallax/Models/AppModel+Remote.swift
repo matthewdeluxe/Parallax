@@ -40,6 +40,10 @@ extension AppModel {
         showToast(toast, symbol: "link")
     }
 
+    func notInSearch(_ what: String) {
+        showToast("\(what) isn’t available in search results", symbol: "magnifyingglass")
+    }
+
     func notOnServers(_ what: String) {
         if activeTab.url.isInArchive {
             showToast("\(what) isn’t available inside archives", symbol: "doc.zipper")

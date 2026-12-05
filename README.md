@@ -69,11 +69,24 @@ Requires macOS 14 Sonoma or later on a Mac with Apple silicon. (Intel Macs can [
 - **Terminal drawer (⌃`).** Your own shell, under the panes, in the folder you're looking at. It follows you as you browse and waits while a command is running.
 - **Workspaces (⌃⌘S).** Save the whole window, including layout, every tab in both panes and view modes, as something like "Photo workflow", and bring it back with ⌃⌘1–9.
 
+### Power tools
+
+![Disk Usage showing a project folder as a treemap: footage, photos, archives and audio as coloured tiles, with the largest items listed on the right](docs/screenshots/disk-usage.png)
+
+- **Search (⇧⌘F).** Search names and contents with Spotlight, in this folder or the whole Mac, filtered by kind and date. Results open in a tab that works like any folder: sort, filter, Quick Look, copy, drag. For drives Spotlight doesn't index, switch to a folder scan.
+- **Disk Usage (⌥⌘U).** A treemap of what's using space, coloured by kind. Click a folder to zoom in, see the largest items, and move what you don't need to the Trash.
+- **Find Duplicates.** Compares files by content (size, then a SHA-256 of the whole file), groups the copies, and lets you mark all but the newest or oldest. One copy is always kept.
+- **Checksums.** The Inspector shows MD5, SHA-1 and SHA-256 for any file and tells you whether it matches a checksum on the clipboard.
+- **Linked panes (⇧⌘L).** Step into a folder or up a level in one pane, and the other pane does the same. Handy for comparing two copies of a project.
+- **Custom commands.** Add your own shell commands in Settings › Commands, or start from examples such as Resize Images or Copy as Markdown Links. They show up in the Tools menu, the Actions button, the right-click menu and the command palette, and run in the background or in the terminal drawer.
+
+<img src="docs/screenshots/duplicates.png" width="560" alt="Find Duplicates listing four sets of identical files">
+
 ### Settings
 
 <img src="docs/screenshots/settings-appearance.png" width="440" align="right" alt="Appearance settings">
 
-Eight tabs: General, Appearance (theme, accent colour, row size, date style), Panes & Lists, File Operations, Connections, Workspaces, Keyboard and Advanced. Export, import or reset all settings from Advanced.
+Nine tabs: General, Appearance (theme, accent colour, row size, date style), Panes & Lists, File Operations, Connections, Workspaces, Commands, Keyboard and Advanced. Export, import or reset all settings from Advanced.
 
 <br clear="right">
 
@@ -87,7 +100,7 @@ Pick a starting point in Settings › Keyboard, then rebind any command. Conflic
 | Commander | Norton / Total Commander style: F5 copy, F6 move, ⇧F6 rename, F7 new folder, F8 trash, Space for folder size |
 | Finder | macOS habits: Return renames, ⌘↓ opens, ⌘⌫ trash, Space for Quick Look |
 
-A few shortcuts that work everywhere: ⌘K command palette · ⌘I inspector · ⇧⌘G go to folder · ⇧⌘. hidden files · ⌃` terminal drawer · ⌃⌘S save workspace · ⌃⌘K add server.
+A few shortcuts that work everywhere: ⌘K command palette · ⌘I inspector · ⇧⌘G go to folder · ⇧⌘. hidden files · ⌃` terminal drawer · ⌃⌘S save workspace · ⌃⌘K add server · ⇧⌘F search · ⌥⌘U disk usage · ⇧⌘L link panes.
 
 ## Build from source
 
@@ -109,6 +122,7 @@ Each runs the real app code end to end, prints PASS / FAIL lines and quits:
 | `PARALLAX_ZIP_SELFTEST=1` | Zip listing, extracting, adding, renaming and deleting, checked with `unzip -t` |
 | `PARALLAX_WORKSPACE_SELFTEST=1` | Saving and restoring workspaces |
 | `PARALLAX_TERMINAL_SELFTEST=1` | Terminal drawer following the pane |
+| `PARALLAX_TOOLS_SELFTEST=1` | Search, disk usage, treemap layout, duplicates, checksums, linked panes and custom commands |
 | `PARALLAX_REMOTE_SELFTEST="sftp\|host\|port\|user\|pass\|/\|0"` | A full round trip against a server (sftp, webdav or s3) |
 
 ```bash

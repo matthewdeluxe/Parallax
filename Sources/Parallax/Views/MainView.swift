@@ -34,6 +34,7 @@ struct MainView: View {
         .sheet(isPresented: $app.showBatchRename) { BatchRenameView() }
         .sheet(isPresented: $app.showSaveWorkspace) { SaveWorkspaceSheet() }
         .modifier(ServerSheets())
+        .modifier(ToolSheets())
         .alert("Replace existing items?", isPresented: Binding(get: { app.conflict != nil }, set: { if !$0 { app.conflict = nil } }), presenting: app.conflict) { c in
             Button("Keep Both") { c.resolve(.keepBoth) }
             Button("Replace", role: .destructive) { c.resolve(.replace) }
@@ -153,6 +154,16 @@ struct MainView: View {
                 Button("Swap Panes") { app.swapPanes() }.disabled(!app.isDual)
                 Button("Same Folder in Other Pane") { app.sameFolderInOtherPane() }.disabled(!app.isDual)
                 Divider()
+                Button("Search…") { app.startSearch() }
+                Button("Disk Usage…") { app.showDiskUsage() }
+                Button("Find Duplicates…") { app.findDuplicates() }
+                if !CommandStore.shared.enabled.isEmpty {
+                    Divider()
+                    ForEach(CommandStore.shared.enabled) { c in
+                        Button { app.run(c) } label: { Label(c.name, systemImage: c.symbol) }
+                    }
+                }
+                Divider()
                 Button("Batch Rename…") { app.showBatchRename = true }
                 Button("Compress Selection") { app.compress() }
                 Button(app.showTerminal ? "Hide Terminal Drawer" : "Show Terminal Drawer") { app.toggleTerminal() }
@@ -161,6 +172,13 @@ struct MainView: View {
                 Label("Actions", systemImage: "bolt.circle")
             }
             .help("Actions")
+            if app.isDual {
+                Button { app.toggleLinkedPanes() } label: {
+                    Label("Link Panes", systemImage: app.linkedPanes ? "link.circle.fill" : "link")
+                }
+                .foregroundStyle(app.linkedPanes ? Color.accentColor : .primary)
+                .help(app.linkedPanes ? "Panes are linked: moving into or out of a folder in one pane does the same in the other" : "Link panes (⇧⌘L)")
+            }
             TransfersButton()
             Button { app.showPalette = true } label: { Label("Command Palette", systemImage: "command") }
                 .help("Command Palette (⌘K)")

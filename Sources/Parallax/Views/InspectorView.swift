@@ -137,6 +137,11 @@ struct SingleInspector: View {
                     .help(t.rawValue)
                 }
             }
+
+            if !item.isDirectory {
+                SectionHeader(title: "Checksums")
+                ChecksumSection(url: item.url).id(item.url)
+            }
         }
         .task(id: item.url) { await loadDetails() }
     }

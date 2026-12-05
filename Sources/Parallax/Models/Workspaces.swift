@@ -38,9 +38,9 @@ struct Workspace: Codable, Identifiable, Hashable {
         return tabs.map { Workspace.url($0.location).displayName }.joined(separator: ", ")
     }
 
-    static func location(_ u: URL) -> String { u.isRemote ? u.absoluteString : u.path }
+    static func location(_ u: URL) -> String { u.isRemote || u.isSearch ? u.absoluteString : u.path }
     static func url(_ s: String) -> URL {
-        s.hasPrefix(RemoteURL.scheme + "://") ? (URL(string: s) ?? URL(fileURLWithPath: "/")) : URL(fileURLWithPath: s)
+        s.hasPrefix(RemoteURL.scheme + "://") || s.hasPrefix(SearchSpec.scheme + "://") ? (URL(string: s) ?? URL(fileURLWithPath: "/")) : URL(fileURLWithPath: s)
     }
 }
 
@@ -48,7 +48,7 @@ struct Workspace: Codable, Identifiable, Hashable {
 @Observable @MainActor
 final class WorkspaceStore {
     static let shared = WorkspaceStore()
-    static let key = "workspaces"
+    nonisolated static let key = "workspaces"
     private(set) var all: [Workspace] = []
 
     private init() { reload() }
@@ -110,6 +110,7 @@ extension AppModel {
         var skipped = 0
         func usable(_ t: Workspace.TabState) -> URL? {
             let u = Workspace.url(t.location)
+            if u.isSearch { return u }
             if let a = u.archiveFile { if FileManager.default.fileExists(atPath: a.path) { return u } }
             else if u.isRemote { if ServerDirectory.server(u.remoteServerID) != nil { return u } }
             else if FileManager.default.fileExists(atPath: u.path) { return u }

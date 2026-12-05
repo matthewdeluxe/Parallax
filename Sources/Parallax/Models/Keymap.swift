@@ -13,6 +13,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     case switchPane, swapPanes, sameFolder, compare
     // View
     case palette, filter, toggleHidden, flatView, listView, iconView, inspector, terminal
+    // Tools
+    case search, diskUsage, findDuplicates, linkPanes
 
     var id: String { rawValue }
 
@@ -55,6 +57,10 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .iconView: "View as Icons"
         case .inspector: "Inspector"
         case .terminal: "Open Terminal Here"
+        case .search: "Search"
+        case .diskUsage: "Disk Usage"
+        case .findDuplicates: "Find Duplicates"
+        case .linkPanes: "Link Panes"
         }
     }
 
@@ -97,11 +103,15 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .iconView: "square.grid.2x2"
         case .inspector: "sidebar.right"
         case .terminal: "terminal"
+        case .search: "magnifyingglass"
+        case .diskUsage: "square.grid.3x3.square"
+        case .findDuplicates: "square.on.square.dashed"
+        case .linkPanes: "link"
         }
     }
 
     enum Group: String, CaseIterable, Identifiable {
-        case files = "Files", transfers = "Transfers", navigation = "Navigation", panes = "Panes", view = "View"
+        case files = "Files", transfers = "Transfers", navigation = "Navigation", panes = "Panes", view = "View", tools = "Tools"
         var id: String { rawValue }
     }
 
@@ -112,6 +122,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .back, .forward, .up, .goToFolder, .home, .refresh, .newTab, .closeTab, .nextTab, .previousTab: .navigation
         case .switchPane, .swapPanes, .sameFolder, .compare: .panes
         case .palette, .filter, .toggleHidden, .flatView, .listView, .iconView, .inspector, .terminal: .view
+        case .search, .diskUsage, .findDuplicates, .linkPanes: .tools
         }
     }
 }
@@ -250,6 +261,7 @@ enum KeymapPreset: String, CaseIterable, Identifiable {
             .compare: [K("c", c | o)], .swapPanes: [K("u", c)], .sameFolder: [K("=", c)], .edit: [K("e", c)],
             .open: [K("down", c)], .rename: [K("r", c | o)], .compress: [], .terminal: [],
             .copyToOther: [], .moveToOther: [], .switchPane: [],
+            .search: [K("f", c | s)], .diskUsage: [K("u", c | o)], .findDuplicates: [], .linkPanes: [K("l", c | s)],
         ]
         switch self {
         case .opus:

@@ -20,6 +20,10 @@ struct PaneView: View {
             }
             NavBar(tab: tab, isActive: isActive)
             Divider()
+            if let spec = tab.url.searchSpec {
+                SearchBar(tab: tab, spec: spec)
+                Divider()
+            }
             ZStack {
                 switch tab.viewMode {
                 case .list: FileTableView(tab: tab, side: pane.side, focus: focus)
@@ -35,7 +39,11 @@ struct PaneView: View {
                             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
                         }
                     }
-                } else if !tab.isLoading && tab.visible.isEmpty {
+                } else if tab.isSearch && !tab.searching && !tab.isLoading && tab.visible.isEmpty {
+                    ContentUnavailableView(tab.filter.isEmpty ? "No Results" : "No Matches", systemImage: "magnifyingglass",
+                        description: Text(tab.filter.isEmpty ? "Nothing found for \(tab.url.searchSpec?.title ?? "")." : "No results match “\(tab.filter)”."))
+                    .allowsHitTesting(false)
+                } else if !tab.isSearch && !tab.isLoading && tab.visible.isEmpty {
                     ContentUnavailableView(
                         tab.filter.isEmpty ? "Empty Folder" : "No Matches",
                         systemImage: tab.filter.isEmpty ? "folder" : "line.3.horizontal.decrease.circle",

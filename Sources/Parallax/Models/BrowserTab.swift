@@ -46,6 +46,12 @@ final class BrowserTab: Identifiable {
     private(set) var sizing: Set<URL> = []
     private(set) var volumeFree: Int64?
     private(set) var volumeTotal: Int64?
+    /// A search is still gathering results.
+    private(set) var searching = false
+    var isSearch: Bool { url.isSearch }
+    /// Show each item's path from the browsed folder instead of just its name.
+    var showsPaths: Bool { flatView || url.isSearch }
+    @ObservationIgnored private var searchRun: SearchRun?
 
     private var back: [URL] = []
     private var fwd: [URL] = []
@@ -54,6 +60,8 @@ final class BrowserTab: Identifiable {
     @ObservationIgnored private var loadToken = UUID()
     @ObservationIgnored private var reloadTask: Task<Void, Never>?
     @ObservationIgnored var onNavigate: ((URL) -> Void)?
+    /// Where the tab was before its latest move (for linked browsing).
+    @ObservationIgnored private(set) var previousURL: URL?
 
     @ObservationIgnored private var autoIcons = false
 
@@ -123,6 +131,7 @@ final class BrowserTab: Identifiable {
     }
 
     private func go(to u: URL, selecting: URL?) {
+        previousURL = url
         url = u
         applyMediaViewMode()
         selection = []
@@ -153,6 +162,13 @@ final class BrowserTab: Identifiable {
         loadToken = token
         isLoading = true
         error = nil
+        searchRun?.stop()
+        searchRun = nil
+        searching = false
+        if let spec = target.searchSpec {
+            loadSearch(spec, token: token)
+            return
+        }
         if let sid = target.remoteServerID {
             loadRemote(sid, target: target, token: token, selecting: selecting, preserve: preserve)
             return
@@ -190,6 +206,30 @@ final class BrowserTab: Identifiable {
     }
 
     private func urls(_ items: [FileItem]) -> Set<URL> { Set(items.map(\.url)) }
+
+    private func loadSearch(_ spec: SearchSpec, token: UUID) {
+        watcher = nil
+        volumeFree = nil
+        volumeTotal = nil
+        searching = true
+        let base = spec.scope ?? FileManager.default.homeDirectoryForCurrentUser
+        var generation = 0
+        searchRun = SearchRun(spec) { [weak self] urls, running in
+            generation += 1
+            let mine = generation
+            Task.detached(priority: .userInitiated) {
+                let found = urls.compactMap { FileItem(url: $0, relativeTo: base) }
+                await MainActor.run {
+                    guard let self, self.loadToken == token, mine == generation else { return }
+                    self.items = found
+                    self.searching = running
+                    self.isLoading = running && found.isEmpty
+                    self.selection = self.selection.intersection(self.urls(found))
+                    self.recompute()
+                }
+            }
+        }
+    }
 
     private func loadRemote(_ sid: UUID, target: URL, token: UUID, selecting: URL?, preserve: Bool) {
         watcher = nil

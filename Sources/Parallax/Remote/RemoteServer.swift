@@ -106,6 +106,7 @@ extension URL {
     /// One canonical form per location: standardized for local files, normalized for remote ones.
     var canonical: URL {
         if let id = remoteServerID { return RemoteURL.make(id, remotePath) }
+        if isSearch { return self }
         return standardizedFileURL
     }
 
@@ -114,9 +115,12 @@ extension URL {
         if let id = remoteServerID {
             // An archive's top level sits in the folder that holds the archive.
             if remotePath == "/", let archive = ArchiveRegistry.archive(id) { return archive.deletingLastPathComponent().standardizedFileURL }
+
             let p = (remotePath as NSString).deletingLastPathComponent
             return RemoteURL.make(id, p.isEmpty ? "/" : p)
         }
+        // Up from search results goes to the folder that was searched.
+        if let spec = searchSpec { return spec.scope ?? FileManager.default.homeDirectoryForCurrentUser }
         return deletingLastPathComponent().standardizedFileURL
     }
 

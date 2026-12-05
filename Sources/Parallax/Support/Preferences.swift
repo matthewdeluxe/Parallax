@@ -85,7 +85,7 @@ enum Pref {
     ]
 
     /// Keys included in Export / Import / Reset.
-    static var exportableKeys: [String] { Array(defaults.keys) + [layout, "keymap", "keymapPreset", "favorites", "remoteServers", WorkspaceStore.key] }
+    static var exportableKeys: [String] { Array(defaults.keys) + [layout, "keymap", "keymapPreset", "favorites", "remoteServers", WorkspaceStore.key, CommandStore.key] }
 
     static func register() {
         let d = UserDefaults.standard

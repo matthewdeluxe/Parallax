@@ -27,7 +27,7 @@ struct FileTableView: View {
     var body: some View {
         Table(of: FileItem.self, selection: $tab.selection, sortOrder: Binding(get: { tab.sortOrder }, set: { tab.setSort($0) }), columnCustomization: $columns) {
             TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
-                NameCell(item: item, flat: tab.flatView, sizing: tab.sizing.contains(item.url), density: density)
+                NameCell(item: item, flat: tab.showsPaths, sizing: tab.sizing.contains(item.url), density: density)
             }
             .width(min: 140, ideal: 210)
             .customizationID("name")
@@ -340,6 +340,13 @@ struct FileContextMenu: View {
                 if remote { if let s = single { app.quickLookRemote(s) } } else { app.quickLookURL = urls.first }
             }
             Button("Get Info") { tab.setSelection(Set(urls)); app.showInspector = true }
+            if !remote, !CommandStore.shared.enabled.isEmpty {
+                Menu("Run Command") {
+                    ForEach(CommandStore.shared.enabled) { c in
+                        Button { tab.setSelection(Set(urls)); app.run(c) } label: { Label(c.name, systemImage: c.symbol) }
+                    }
+                }
+            }
             Divider()
             if app.isDual {
                 Button("Copy to Other Pane") { app.copyToOther(urls) }

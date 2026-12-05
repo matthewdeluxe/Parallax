@@ -54,6 +54,7 @@ extension URL {
     /// nothing on a server.
     var localFolder: URL? {
         if isFileURL { return self }
+        if let spec = searchSpec { return spec.scope }
         return archiveFile?.deletingLastPathComponent()
     }
 }
