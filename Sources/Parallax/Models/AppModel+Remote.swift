@@ -41,7 +41,11 @@ extension AppModel {
     }
 
     func notOnServers(_ what: String) {
-        showToast("\(what) isn’t available on servers", symbol: "network.slash")
+        if activeTab.url.isInArchive {
+            showToast("\(what) isn’t available inside archives", symbol: "doc.zipper")
+        } else {
+            showToast("\(what) isn’t available on servers", symbol: "network.slash")
+        }
     }
 
     // MARK: Transfers
@@ -93,7 +97,10 @@ extension AppModel {
         let sources = urls.map(transferSource)
         let up = dest.isRemote && urls.allSatisfy { !$0.isRemote }
         let down = !dest.isRemote && urls.allSatisfy(\.isRemote)
-        let verb = kind == .move ? "Moving" : (up ? "Uploading" : down ? "Downloading" : "Copying")
+        let intoZip = dest.isInArchive && !urls.contains(where: \.isInArchive)
+        let outOfZip = !dest.isInArchive && urls.allSatisfy(\.isInArchive)
+        let verb = kind == .move ? "Moving"
+            : intoZip ? "Adding" : outOfZip ? "Extracting" : up ? "Uploading" : down ? "Downloading" : "Copying"
         let symbol = up ? "arrow.up.circle" : down ? "arrow.down.circle" : "arrow.left.arrow.right.circle"
         let title = "\(verb) \(Self.count(urls.count)) to \(dest.displayName)"
         TransferQueue.shared.add(title, symbol: symbol) { control, progress in
@@ -118,7 +125,7 @@ extension AppModel {
             try await RemoteTransfer.delete(sources, progress: progress, control: control)
         } onComplete: { [weak self] ok in
             self?.reloadTabs(showing: urls.map(\.parentURL))
-            if ok { self?.playSound("Pop"); self?.showToast("Deleted \(Self.count(urls.count)) from the server", symbol: "xmark.bin.fill") }
+            if ok { self?.playSound("Pop"); self?.showToast("Deleted \(Self.count(urls.count)) from the \(urls.contains(where: \.isInArchive) ? "archive" : "server")", symbol: "xmark.bin.fill") }
         }
     }
 

@@ -27,7 +27,7 @@ open build/Parallax.app
 - Sidebar: editable Favorites (drag folders in), volumes with capacity bars and eject, Recents, lazy folder tree
 - Finder tags, cut/copy/paste files, Open With, Show Package Contents, Compress to ZIP, Reveal in Finder
 - Auto-refresh on disk changes; restores tabs between launches
-- Settings (⌘,) with seven tabs: General (startup folders, folder opening), Appearance (theme, accent colour, row size, date style), Panes & Lists (default view, columns, clutter hiding), File Operations (conflict and drag defaults, trash confirmation, sounds), Connections (servers, simultaneous transfers, edit uploads, S3 link expiry, host keys), Keyboard and Advanced (terminal and editor apps, Full Disk Access status, export/import/reset)
+- Settings (⌘,) with eight tabs: General (startup folders, folder opening), Appearance (theme, accent colour, row size, date style), Panes & Lists (default view, columns, clutter hiding), File Operations (conflict and drag defaults, trash confirmation, sounds), Connections (servers, simultaneous transfers, edit uploads, S3 link expiry, host keys), Workspaces, Keyboard and Advanced (terminal and editor apps, terminal drawer, Full Disk Access status, export/import/reset)
 - Keyboard presets — Directory Opus, Commander and Finder — with every command rebindable, conflict detection and search
 - Edit in Text Editor (F4 / ⌘E) opens files in your chosen editor
 
@@ -41,4 +41,24 @@ open build/Parallax.app
 - Synchronize Folders: one-way sync between panes with a preview of every new, changed and deleted item, each switchable
 - S3 Copy Link makes a presigned URL (1 hour, 1 day or 7 days); SFTP key authentication (Ed25519, RSA); host keys are trusted on first use and changes are blocked
 - SFTP uses a patched copy of [Citadel](https://github.com/orlandos-nl/Citadel) in `Vendor/Citadel` (see `PATCHES.md`)
+
+### Zip archives
+
+- Double-click a .zip to browse it like a folder (hold ⌥ to use Archive Utility instead, or turn it off in Panes & Lists)
+- Copy, drag or extract items out; copy items in, rename, make folders and delete inside the archive
+- Every change writes a complete new archive and swaps it in, so an interrupted change never damages the zip; adding files is an append (instant clone on APFS)
+- Reads archives from Finder, Info-ZIP and others, including Zip64; already-compressed files (photos, video) are stored rather than re-compressed
+
+### Workspaces
+
+- Save the window — layout, every tab in both panes, view modes, inspector and terminal — as a named workspace (⌃⌘S)
+- Open one from the Workspaces menu (⌃⌘1–9) or the command palette; manage them in Settings › Workspaces
+- Folders that have since moved are skipped, with a note saying how many
+
+### Terminal drawer
+
+- ⌃` opens your login shell in a drawer under the panes, in the active pane's folder
+- It follows the pane as you browse (switch off with Follow Pane); while a program runs it waits and catches up when it finishes
+- Show in Pane opens the terminal's current folder in the active pane; drag the top edge to resize
+- Built on [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) 1.11 (the last release that builds without the Metal toolchain)
 

@@ -26,6 +26,7 @@ enum Pref {
     static let defaultViewMode = "defaultViewMode"
     static let mediaFoldersAsIcons = "mediaFoldersAsIcons"
     static let hideSingleTabBar = "hideSingleTabBar"
+    static let archivesAsFolders = "archivesAsFolders"
     static let colSize = "col.size", colKind = "col.kind", colModified = "col.modified", colCreated = "col.created", colExt = "col.ext"
 
     // File operations
@@ -44,6 +45,9 @@ enum Pref {
     // Advanced
     static let terminalApp = "terminalApp"
     static let editorApp = "editorApp"
+    static let terminalFollow = "terminalFollow"
+    static let terminalHeight = "terminalHeight"
+    static let terminalFontSize = "terminalFontSize"
 
     static let defaults: [String: Any] = [
         startupMode: StartupMode.restore.rawValue,
@@ -62,6 +66,7 @@ enum Pref {
         defaultViewMode: ViewMode.list.rawValue,
         mediaFoldersAsIcons: true,
         hideSingleTabBar: false,
+        archivesAsFolders: true,
         colSize: true, colKind: true, colModified: true, colCreated: false, colExt: false,
         conflictDefault: ConflictDefault.ask.rawValue,
         dragDefault: DragDefault.automatic.rawValue,
@@ -74,10 +79,13 @@ enum Pref {
         restoreRemoteTabs: false,
         terminalApp: "com.apple.Terminal",
         editorApp: "com.apple.TextEdit",
+        terminalFollow: true,
+        terminalHeight: 240.0,
+        terminalFontSize: 12.0,
     ]
 
     /// Keys included in Export / Import / Reset.
-    static var exportableKeys: [String] { Array(defaults.keys) + [layout, "keymap", "keymapPreset", "favorites", "remoteServers"] }
+    static var exportableKeys: [String] { Array(defaults.keys) + [layout, "keymap", "keymapPreset", "favorites", "remoteServers", WorkspaceStore.key] }
 
     static func register() {
         let d = UserDefaults.standard
