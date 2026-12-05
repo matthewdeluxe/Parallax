@@ -52,6 +52,9 @@ final class AppModel {
     var activeSide: Pane.Side = .left
     var layout: Layout { didSet { UserDefaults.standard.set(layout.rawValue, forKey: "layout"); if layout == .single { activeSide = .left } } }
     var showInspector = false
+    /// The terminal drawer under the panes.
+    var showTerminal = false
+    var showSaveWorkspace = false
     var showPalette = false
     var showBatchRename = false
     var renameTarget: FileItem?
@@ -104,6 +107,9 @@ final class AppModel {
             case .restore:
                 let urls = (d.stringArray(forKey: sessionKey) ?? []).compactMap { s -> URL? in
                     if s.hasPrefix(RemoteURL.scheme + "://") {
+                        if let u = URL(string: s), let a = u.archiveFile {
+                            return FileManager.default.fileExists(atPath: a.path) ? u : nil
+                        }
                         guard d.bool(forKey: Pref.restoreRemoteTabs), let u = URL(string: s),
                               ServerDirectory.server(u.remoteServerID) != nil else { return nil }
                         return u
@@ -212,18 +218,22 @@ final class AppModel {
     func open(_ urls: Set<URL>, in tab: BrowserTab) {
         let items = tab.visible.filter { urls.contains($0.url) }
         guard !items.isEmpty else { return }
-        let folders = items.filter(\.isDirectory)
-        let files = items.filter { !$0.isDirectory }
+        // Zip files open like folders unless the setting is off or ⌥ is held.
+        let asFolders = Pref.bool(Pref.archivesAsFolders) && !NSEvent.modifierFlags.contains(.option)
+        let isArchive: (FileItem) -> Bool = { asFolders && !$0.isDirectory && ArchiveRegistry.isArchive($0.url) }
+        let folders = items.filter { $0.isDirectory || isArchive($0) }
+            .map { isArchive($0) ? ArchiveRegistry.rootURL($0.url) : $0.navigationURL }
+        let files = items.filter { !$0.isDirectory && !isArchive($0) }
         if let first = folders.first {
             let pane = left.tabs.contains { $0 === tab } ? left : right
             if Pref.value(Pref.folderOpenMode, FolderOpenMode.sameTab) == .newTab {
                 var last: BrowserTab?
-                for f in folders { last = pane.newTab(url: f.navigationURL) }
+                for f in folders { last = pane.newTab(url: f) }
                 if let last { pane.activeTabID = last.id }
             } else {
-                tab.navigate(to: first.navigationURL)
+                tab.navigate(to: first)
                 // Additional folders open in new tabs, Opus-style.
-                for f in folders.dropFirst() { pane.newTab(url: f.navigationURL) }
+                for f in folders.dropFirst() { pane.newTab(url: f) }
                 pane.activeTabID = tab.id
             }
             saveSession()
@@ -613,8 +623,20 @@ final class AppModel {
     // MARK: Clipboard
 
     private var editingText: Bool { (NSApp.keyWindow?.firstResponder as? NSText) != nil }
+    /// The terminal drawer has keyboard focus: clipboard commands and shortcuts belong to it.
+    var terminalFocused: Bool { showTerminal && TerminalSession.shared.hasFocus }
+
+    func toggleTerminal() {
+        withAnimation(.snappy(duration: 0.22)) { showTerminal.toggle() }
+        if showTerminal {
+            DispatchQueue.main.async { TerminalSession.shared.view.window?.makeFirstResponder(TerminalSession.shared.view) }
+        } else if let w = mainWindow, TerminalSession.shared.hasFocus {
+            w.makeFirstResponder(nil)
+        }
+    }
 
     func copy(_ urls: [URL]? = nil, cut: Bool = false) {
+        if urls == nil && terminalFocused { if !cut { TerminalSession.shared.view.copy(self) }; return }
         if urls == nil && editingText { NSApp.sendAction(cut ? #selector(NSText.cut(_:)) : #selector(NSText.copy(_:)), to: nil, from: nil); return }
         let urls = target(urls)
         guard !urls.isEmpty else { return }
@@ -622,7 +644,8 @@ final class AppModel {
         pb.clearContents()
         if urls.contains(where: \.isRemote) {
             let server = ServerDirectory.server(urls.first?.remoteServerID)
-            pb.setString(urls.map { server?.publicAddress($0.remotePath) ?? $0.absoluteString }.joined(separator: "\n"), forType: .string)
+            pb.setString(urls.map { $0.isInArchive ? $0.abbreviatedPath : server?.publicAddress($0.remotePath) ?? $0.absoluteString }
+                .joined(separator: "\n"), forType: .string)
             remoteClip = (urls, cut, pb.changeCount)
             cutState = nil
             showToast("\(cut ? "Cut" : "Copied") \(urls.count) item\(urls.count == 1 ? "" : "s") — paste into any pane", symbol: cut ? "scissors" : "doc.on.doc.fill")
@@ -635,6 +658,7 @@ final class AppModel {
     }
 
     func paste() {
+        if terminalFocused { TerminalSession.shared.view.paste(self); return }
         if editingText { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil); return }
         let pb = NSPasteboard.general
         if let clip = remoteClip, clip.changeCount == pb.changeCount {
@@ -649,6 +673,7 @@ final class AppModel {
     }
 
     func selectAll() {
+        if terminalFocused { TerminalSession.shared.view.selectAll(self); return }
         if editingText { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil); return }
         activeTab.selectAll()
     }
@@ -698,7 +723,9 @@ final class AppModel {
     // MARK: System integration
 
     func revealInFinder(_ urls: [URL]? = nil) {
-        let urls = urls ?? (activeTab.selectedURLs.isEmpty ? [activeTab.url] : activeTab.selectedURLs)
+        var urls = urls ?? (activeTab.selectedURLs.isEmpty ? [activeTab.url] : activeTab.selectedURLs)
+        // Inside an archive, reveal the archive itself.
+        urls = urls.map { $0.archiveFile ?? $0 }.uniqued()
         if urls.contains(where: \.isRemote) { notOnServers("Reveal in Finder"); return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
@@ -712,7 +739,7 @@ final class AppModel {
             NSWorkspace.shared.open(ssh)
             return
         }
-        var dir = url ?? activeTab.url
+        var dir = (url ?? activeTab.url).localFolder ?? activeTab.url
         if let u = url, !(FileItem(url: u)?.isDirectory ?? true) { dir = u.deletingLastPathComponent() }
         let chosen = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Pref.string(Pref.terminalApp))
         guard let term = chosen ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
@@ -759,6 +786,8 @@ final class AppModel {
         guard w === mainWindow || isQL, w.attachedSheet == nil, !showPalette, renameTarget == nil, !showBatchRename else { return false }
         // While typing in a text field, plain keys belong to the field; menu shortcuts still work through the menu bar.
         if !isQL, w.firstResponder is NSText { return false }
+        // Keys typed into the terminal drawer go to the shell.
+        if terminalFocused { return false }
         guard let combo = KeyCombo(event: e), let action = keymap.action(for: combo) else { return false }
         if isQL && action != .quickLook { return false }
         perform(action)
@@ -767,6 +796,12 @@ final class AppModel {
 
     /// Runs a bindable command. Used by menus, the key handler, the function bar and the palette.
     func perform(_ a: ShortcutAction) {
+        // Menu shortcuts fire even while typing in the terminal; don't let them act on files the user can't see selected.
+        if terminalFocused, NSApp.currentEvent?.type == .keyDown,
+           ![.palette, .inspector, .nextTab, .previousTab, .newTab, .switchPane, .goToFolder, .back, .forward, .up, .home].contains(a) {
+            NSSound.beep()
+            return
+        }
         switch a {
         case .open: openSelection()
         case .edit: edit()
@@ -845,6 +880,12 @@ final class AppModel {
             if let s = activeTab.server {
                 c.append(.init(id: "server.disconnect", title: "Disconnect from \(s.displayName)", symbol: "eject") { [unowned self] in Task { await disconnect(s) } })
             }
+        }
+        c.append(.init(id: "terminal.drawer", title: showTerminal ? "Hide Terminal Drawer" : "Show Terminal Drawer",
+                       subtitle: "A shell that follows the active pane", symbol: "terminal", shortcut: "⌃`") { [unowned self] in toggleTerminal() })
+        c.append(.init(id: "workspace.save", title: "Save Workspace…", subtitle: "Remember these panes and tabs", symbol: "square.stack.3d.up", shortcut: "⌃⌘S") { [unowned self] in showSaveWorkspace = true })
+        for w in WorkspaceStore.shared.all {
+            c.append(.init(id: "workspace.\(w.id)", title: w.name, subtitle: w.summary, symbol: "square.stack.3d.up.fill", category: "Workspace") { [unowned self] in apply(w) })
         }
         for s in ServerStore.shared.servers {
             c.append(.init(id: "server.\(s.id)", title: s.displayName, subtitle: s.publicAddress(s.initialPath), symbol: s.kind.symbol, category: "Server") { [unowned self] in connect(s) })

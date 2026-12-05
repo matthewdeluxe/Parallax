@@ -117,7 +117,9 @@ final class BrowserTab: Identifiable {
 
     func goUp() {
         guard canGoUp else { return }
-        navigate(to: url.parentURL, select: url)
+        // Leaving an archive selects the archive file.
+        let from = url.remotePath == "/" ? url.archiveFile ?? url : url
+        navigate(to: url.parentURL, select: from)
     }
 
     private func go(to u: URL, selecting: URL?) {

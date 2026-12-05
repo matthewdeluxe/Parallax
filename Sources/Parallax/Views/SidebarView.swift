@@ -51,10 +51,8 @@ final class TreeNode: Identifiable {
 struct SidebarView: View {
     @Environment(AppModel.self) private var app
     @State private var volumes: [VolumeInfo] = VolumeInfo.all()
-    @State private var roots: [TreeNode] = [
-        TreeNode(url: FileManager.default.homeDirectoryForCurrentUser),
-        TreeNode(url: URL(fileURLWithPath: "/")),
-    ]
+    @State private var roots: [TreeNode] = (DebugHooks.hideHome ? [] : [TreeNode(url: FileManager.default.homeDirectoryForCurrentUser)])
+        + [TreeNode(url: URL(fileURLWithPath: "/"))]
 
     var body: some View {
         @Bindable var app = app

@@ -112,6 +112,8 @@ extension URL {
     /// Parent folder that also works for remote URLs.
     var parentURL: URL {
         if let id = remoteServerID {
+            // An archive's top level sits in the folder that holds the archive.
+            if remotePath == "/", let archive = ArchiveRegistry.archive(id) { return archive.deletingLastPathComponent().standardizedFileURL }
             let p = (remotePath as NSString).deletingLastPathComponent
             return RemoteURL.make(id, p.isEmpty ? "/" : p)
         }

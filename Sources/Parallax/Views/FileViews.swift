@@ -284,7 +284,12 @@ struct FileContextMenu: View {
             Button(tab.flatView ? "Exit Flat View" : "Flat View") { tab.setFlatView(!tab.flatView) }
             Button("Select All") { tab.selectAll() }
             Divider()
-            if let server = tab.server {
+            if let archive = tab.url.archiveFile {
+                Button("Open in Terminal") { app.openTerminal(at: archive.deletingLastPathComponent()) }
+                Button("Reveal Archive in Finder") { app.revealInFinder([archive]) }
+                Button("Copy Path") { app.copyPath([tab.url]) }
+                Button("Refresh") { tab.reload() }
+            } else if let server = tab.server {
                 if server.kind == .sftp { Button("Open SSH Session") { app.openTerminal() } }
                 Button("Copy Address") { app.copyPath([tab.url]) }
                 Button("Refresh") { tab.reload() }
@@ -316,6 +321,9 @@ struct FileContextMenu: View {
                         }
                     }
                 }
+            }
+            if let s = single, !remote, !s.isDirectory, ArchiveRegistry.isArchive(s.url) {
+                Button("Browse Archive") { tab.navigate(to: ArchiveRegistry.rootURL(s.url)) }
             }
             if let s = single, s.isPackage {
                 Button("Show Package Contents") { tab.navigate(to: s.url) }
@@ -357,7 +365,15 @@ struct FileContextMenu: View {
                 }
             } }
             Divider()
-            if remote {
+            if let archive = tab.url.archiveFile {
+                Button("Copy Path") { app.copyPath(urls) }
+                Button("Copy Name") { app.copyPath(urls, nameOnly: true) }
+                let folder = archive.deletingLastPathComponent()
+                Button("Extract to “\(folder.displayName)”") { app.transfer(urls, to: folder, kind: .copy) }
+                Button("Extract to Downloads") {
+                    app.transfer(urls, to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"), kind: .copy)
+                }
+            } else if remote {
                 if tab.server?.kind == .s3, items.contains(where: { !$0.isDirectory }) {
                     Button("Copy Link") { app.copyRemoteLink(urls) }
                 }

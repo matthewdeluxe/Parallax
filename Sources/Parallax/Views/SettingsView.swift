@@ -3,7 +3,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, appearance, panes, operations, connections, keyboard, advanced
+    case general, appearance, panes, operations, connections, workspaces, keyboard, advanced
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -12,6 +12,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .panes: "Panes & Lists"
         case .operations: "File Operations"
         case .connections: "Connections"
+        case .workspaces: "Workspaces"
         case .keyboard: "Keyboard"
         case .advanced: "Advanced"
         }
@@ -23,6 +24,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .panes: "rectangle.split.2x1"
         case .operations: "doc.on.doc"
         case .connections: "network"
+        case .workspaces: "square.stack.3d.up"
         case .keyboard: "keyboard"
         case .advanced: "slider.horizontal.3"
         }
@@ -34,8 +36,9 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .panes: 570
         case .operations: 560
         case .connections: 640
+        case .workspaces: 480
         case .keyboard: 680
-        case .advanced: 520
+        case .advanced: 680
         }
     }
 }
@@ -68,6 +71,7 @@ struct SettingsView: View {
         case .panes: PanesSettings()
         case .operations: OperationsSettings()
         case .connections: ConnectionsSettings()
+        case .workspaces: WorkspacesSettings()
         case .keyboard: KeyboardSettings()
         case .advanced: AdvancedSettings()
         }
@@ -300,6 +304,7 @@ struct PanesSettings: View {
     @AppStorage(Pref.hideSingleTabBar) private var hideSingleTabBar = false
     @AppStorage(Pref.defaultViewMode) private var defaultView = ViewMode.list.rawValue
     @AppStorage(Pref.mediaFoldersAsIcons) private var mediaIcons = true
+    @AppStorage(Pref.archivesAsFolders) private var archivesAsFolders = true
     @AppStorage(Pref.colSize) private var colSize = true
     @AppStorage(Pref.colKind) private var colKind = true
     @AppStorage(Pref.colModified) private var colModified = true
@@ -323,6 +328,8 @@ struct PanesSettings: View {
                 .pickerStyle(.segmented)
                 Toggle("Show Pictures and Movies as icons", isOn: $mediaIcons)
                 Toggle("Hide the tab bar when a pane has one tab", isOn: $hideSingleTabBar)
+                Toggle("Open zip archives like folders", isOn: $archivesAsFolders)
+                Caption("Browse inside .zip files and copy items in and out. Hold ⌥ while opening to use Archive Utility instead.")
             }
             Section("Columns shown in list view") {
                 HStack(spacing: 18) {
@@ -555,6 +562,8 @@ struct AdvancedSettings: View {
     @Environment(AppModel.self) private var app
     @AppStorage(Pref.terminalApp) private var terminal = "com.apple.Terminal"
     @AppStorage(Pref.editorApp) private var editor = "com.apple.TextEdit"
+    @AppStorage(Pref.terminalFollow) private var terminalFollow = true
+    @AppStorage(Pref.terminalFontSize) private var terminalFontSize = 12.0
     @State private var fullDiskAccess = AdvancedSettings.hasFullDiskAccess()
     @State private var confirmReset = false
     @State private var message: String?
@@ -565,6 +574,14 @@ struct AdvancedSettings: View {
                 HelperPicker(title: "Terminal", apps: HelperApp.terminals, selection: $terminal)
                 HelperPicker(title: "Text editor", apps: HelperApp.editors, selection: $editor)
                 Caption("Used by Open Terminal Here and Edit in Text Editor. Only installed apps are listed.")
+            }
+            Section("Terminal drawer") {
+                Toggle("Follow the active pane’s folder", isOn: $terminalFollow)
+                Stepper(value: $terminalFontSize, in: 9...24) {
+                    LabeledContent("Font size", value: "\(Int(terminalFontSize)) pt")
+                }
+                .onChange(of: terminalFontSize) { _, _ in TerminalSession.shared.applyStyle() }
+                Caption("Show it with ⌃` (View › Show Terminal). It runs your login shell and won’t change folders while a program is running in it.")
             }
             Section("Full Disk Access") {
                 LabeledContent("Status") {
@@ -631,7 +648,7 @@ struct AdvancedSettings: View {
         var n = 0
         for (k, v) in dict where allowed.contains(k) { d.set(v, forKey: k); n += 1 }
         app.reloadPreferences()
-        ServerStore.shared.reload()
+        ServerStore.shared.reload(); WorkspaceStore.shared.reload()
         message = "Imported \(n) settings."
     }
 

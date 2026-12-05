@@ -11,6 +11,8 @@ let package = Package(
         .package(url: "https://github.com/Wellz26/swift-nio-ssh.git", "0.3.4"..<"0.4.0"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.12.3"),
+        // Embedded terminal for the terminal drawer.
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.11.0"..<"1.12.0"),
         // swift-collections 1.3+ needs the macOS 27 standard library; this toolchain builds against the 26 SDK.
         .package(url: "https://github.com/apple/swift-collections.git", "1.1.0"..<"1.3.0"),
     ],
@@ -22,6 +24,7 @@ let package = Package(
                 .product(name: "NIOSSH", package: "swift-nio-ssh"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             path: "Sources/Parallax"
         )

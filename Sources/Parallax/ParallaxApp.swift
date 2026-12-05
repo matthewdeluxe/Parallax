@@ -103,6 +103,8 @@ struct AppCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: [.command, .option])
             }
             Divider()
+            Button(app.showTerminal ? "Hide Terminal" : "Show Terminal") { app.toggleTerminal() }
+                .keyboardShortcut("`", modifiers: .control)
             item(.toggleHidden, app.showHidden ? "Hide Hidden Files" : "Show Hidden Files")
             item(.filter)
             item(.calcSizes)
@@ -136,6 +138,22 @@ struct AppCommands: Commands {
             Divider()
             item(.nextTab)
             item(.previousTab)
+        }
+        CommandMenu("Workspaces") {
+            let saved = WorkspaceStore.shared.all
+            ForEach(Array(saved.enumerated()), id: \.element.id) { i, w in
+                if i < 9 {
+                    Button(w.name) { app.apply(w) }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: [.command, .control])
+                } else {
+                    Button(w.name) { app.apply(w) }
+                }
+            }
+            if !saved.isEmpty { Divider() }
+            Button("Save Workspace…") { app.showSaveWorkspace = true }.keyboardShortcut("s", modifiers: [.command, .control])
+            Button("Manage Workspaces…") {
+                UserDefaults.standard.set(SettingsTab.workspaces.rawValue, forKey: "settingsTab")
+                AppModel.openSettings()
+            }
         }
         CommandMenu("Pane") {
             item(.switchPane)

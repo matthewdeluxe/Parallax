@@ -112,6 +112,11 @@ final class RemoteManager {
     func fileSystem(_ id: UUID) async throws -> any RemoteFileSystem {
         if let fs = live[id] { return fs }
         if let t = pending[id] { return try await t.value }
+        if let archive = ArchiveRegistry.archive(id) {
+            let fs = try await Task.detached(priority: .userInitiated) { try ZipFileSystem(archive) }.value
+            live[id] = fs
+            return fs
+        }
         guard let server = ServerStore.shared.server(id) else { throw RemoteError.unknownServer }
         let secret = Keychain.get(id) ?? ""
         status[id] = .connecting

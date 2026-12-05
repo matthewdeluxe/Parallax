@@ -1,44 +1,122 @@
-# Parallax
+<p align="center">
+  <img src="docs/icon.png" width="128" height="128" alt="Parallax icon">
+</p>
 
-A dual-pane file manager for macOS (14+), inspired by Directory Opus and Path Finder. Native SwiftUI + AppKit.
+<h1 align="center">Parallax</h1>
 
-## Build
+<p align="center">
+  <b>A dual-pane file manager for macOS</b><br>
+  In the spirit of Directory Opus and Path Finder, built natively with SwiftUI and AppKit.
+</p>
+
+<p align="center">
+  <a href="https://github.com/matthewdeluxe/Parallax/releases/latest"><b>Download</b></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#keyboard">Keyboard</a> ·
+  <a href="#build-from-source">Build</a>
+</p>
+
+![Parallax with a website folder in list view on the left and photos in icon view on the right](docs/screenshots/dual-pane.png)
+
+Parallax puts two folders side by side, each with its own tabs, so moving and comparing files takes one keystroke instead of two Finder windows. It browses SFTP, WebDAV and S3 servers and zip archives the same way it browses your disk, and it keeps a terminal one shortcut away.
+
+## Install
+
+1. Download `Parallax.zip` from the [latest release](https://github.com/matthewdeluxe/Parallax/releases/latest) and unzip it.
+2. Drag **Parallax.app** into **Applications**.
+3. The app isn't notarized yet, so the first time, **right-click it and choose Open**, then **Open** again. (On macOS 15 and later, if that isn't offered, open it once, then go to System Settings › Privacy & Security and click **Open Anyway**.)
+
+Requires macOS 14 Sonoma or later on a Mac with Apple silicon. (Intel Macs can [build from source](#build-from-source).)
+
+## Features
+
+### Two panes, many tabs
+- Single, side-by-side or stacked panes, each with its own tabs and history; Tab switches panes
+- Function-key bar: F2 Rename · F3 Quick Look · F4 Edit · F5 Copy to other pane · F6 Move · F7 New Folder · F8 Trash · F9 Terminal
+- Breadcrumb path bar: click to jump, drop files onto a crumb, double-click to type a path (⇧⌘G)
+- Live filter per pane with wildcards (`*.jpg`), and Flat View to see every file in subfolders, which turns the filter into a recursive search
+- List view with sortable, customizable columns; icon view with Quick Look thumbnails and a size slider
+- Compare Folders, Swap Panes, Same Folder in Other Pane, folder sizes
+
+### Files
+- Background copy and move with progress, Replace / Keep Both / Skip on conflicts, and cancel
+- Undo (⌘Z) for trash, move, rename, copy, new folder and compress
+- Batch rename with a live preview: find and replace (with regex), prefix and suffix, numbering, case
+- Inspector (⌘I): preview, image dimensions and EXIF, media duration, "where from", permissions, tags
+- Command palette (⌘K): fuzzy search across every command, favourite, recent folder, server and workspace
+- Finder tags, cut / copy / paste, Open With, Show Package Contents, Compress, Reveal in Finder
+- Sidebar with editable Favorites, volumes with capacity bars and eject, Recents and a folder tree
+
+### Servers: SFTP, WebDAV and S3
+
+<img src="docs/screenshots/settings-connections.png" width="440" align="right" alt="Connections settings listing an SFTP, a WebDAV and an S3 server">
+
+- Save SFTP, WebDAV and Amazon S3 servers (or S3-compatible ones such as Cloudflare R2, MinIO, Backblaze B2 and Wasabi). Passwords and keys stay in your Keychain
+- Browse a server in any pane like a local folder; tabs, filter, Flat View and Compare Folders all work
+- Copy, move, drag and paste between your Mac and a server, or from one server to another
+- Transfer queue with speed, time left, pause, resume, cancel and retry
+- Open or edit a remote file and every save is uploaded back automatically
+- Synchronize Folders: one-way sync with a preview of every new, changed and deleted item
+- S3 links that expire after an hour, a day or a week; SFTP key sign-in (Ed25519, RSA); host keys are checked on every connection
+
+<br clear="right">
+
+### Zip archives, terminal drawer and workspaces
+
+![Browsing inside Brand Kit.zip on the left, with the terminal drawer open below in the archive's folder](docs/screenshots/zip-and-terminal.png)
+
+- **Zip archives open like folders.** Double-click a .zip to browse it, copy things out, or add, rename and delete inside it. Each change writes a complete new archive before replacing the old one, so an interrupted change can't damage your zip. Hold ⌥ to use Archive Utility instead.
+- **Terminal drawer (⌃`).** Your own shell, under the panes, in the folder you're looking at. It follows you as you browse and waits while a command is running.
+- **Workspaces (⌃⌘S).** Save the whole window, including layout, every tab in both panes and view modes, as something like "Photo workflow", and bring it back with ⌃⌘1–9.
+
+### Settings
+
+<img src="docs/screenshots/settings-appearance.png" width="440" align="right" alt="Appearance settings">
+
+Eight tabs: General, Appearance (theme, accent colour, row size, date style), Panes & Lists, File Operations, Connections, Workspaces, Keyboard and Advanced. Export, import or reset all settings from Advanced.
+
+<br clear="right">
+
+## Keyboard
+
+Pick a starting point in Settings › Keyboard, then rebind any command. Conflicts are flagged as you type.
+
+| Preset | Feels like |
+| --- | --- |
+| Directory Opus | F2–F9 for file operations, Return to open, Delete for the parent folder, Space for Quick Look |
+| Commander | Norton / Total Commander style: F5 copy, F6 move, ⇧F6 rename, F7 new folder, F8 trash, Space for folder size |
+| Finder | macOS habits: Return renames, ⌘↓ opens, ⌘⌫ trash, Space for Quick Look |
+
+A few shortcuts that work everywhere: ⌘K command palette · ⌘I inspector · ⇧⌘G go to folder · ⇧⌘. hidden files · ⌃` terminal drawer · ⌃⌘S save workspace · ⌃⌘K add server.
+
+## Build from source
 
 ```bash
+git clone https://github.com/matthewdeluxe/Parallax.git
+cd Parallax
 ./build.sh
 open build/Parallax.app
 ```
 
-`build/Parallax.app` can be dragged into /Applications. Works with Command Line Tools only; uses the macOS 26 SDK when full Xcode isn't installed.
+Works with Xcode or just the Command Line Tools (Swift 6). With Command Line Tools only, the script builds against the macOS 26 SDK.
 
-## Highlights
+### Developer self-tests
 
-- Single, side-by-side or stacked dual panes, each with its own tabs and history (Tab switches panes)
-- Function-key bar: F2 Rename · F3 Quick Look · F4 Open · F5 Copy → other pane · F6 Move · F7 New Folder · F8 Trash (Delete on servers) · F9 Terminal (SSH on SFTP servers)
-- Breadcrumb path bar (click to jump, drop files onto a crumb, double-click to type a path, ⇧⌘G)
-- Per-pane live filter with wildcards (`*.jpg`), Flat View (all files in subfolders; with the filter it acts as a recursive search)
-- List view with sortable, customizable columns, plus an icon view with Quick Look thumbnails and a size slider
-- Inspector (⌘I): live preview, image EXIF/dimensions, media duration, "where from", permissions, tags
-- Command palette (⌘K): fuzzy search across every command, favorites, recent and sub-folders, paths
-- Batch rename with live preview and conflict detection (find/replace + regex, prefix/suffix, sequences, case)
-- Background copy/move with a progress HUD, conflict prompt (Replace/Keep Both/Skip), cancel
-- Undo (⌘Z) for trash, move, rename, copy, new folder and compress
-- Folder size calculation, Compare Folders, Swap Panes, Same Folder in Other Pane
-- Sidebar: editable Favorites (drag folders in), volumes with capacity bars and eject, Recents, lazy folder tree
-- Finder tags, cut/copy/paste files, Open With, Show Package Contents, Compress to ZIP, Reveal in Finder
-- Auto-refresh on disk changes; restores tabs between launches
-- Settings (⌘,) with seven tabs: General (startup folders, folder opening), Appearance (theme, accent colour, row size, date style), Panes & Lists (default view, columns, clutter hiding), File Operations (conflict and drag defaults, trash confirmation, sounds), Connections (servers, simultaneous transfers, edit uploads, S3 link expiry, host keys), Keyboard and Advanced (terminal and editor apps, Full Disk Access status, export/import/reset)
-- Keyboard presets — Directory Opus, Commander and Finder — with every command rebindable, conflict detection and search
-- Edit in Text Editor (F4 / ⌘E) opens files in your chosen editor
+Each runs the real app code end to end, prints PASS / FAIL lines and quits:
 
-### Servers (SFTP, WebDAV, S3)
+| Variable | Tests |
+| --- | --- |
+| `PARALLAX_ZIP_SELFTEST=1` | Zip listing, extracting, adding, renaming and deleting, checked with `unzip -t` |
+| `PARALLAX_WORKSPACE_SELFTEST=1` | Saving and restoring workspaces |
+| `PARALLAX_TERMINAL_SELFTEST=1` | Terminal drawer following the pane |
+| `PARALLAX_REMOTE_SELFTEST="sftp\|host\|port\|user\|pass\|/\|0"` | A full round trip against a server (sftp, webdav or s3) |
 
-- Save SFTP, WebDAV and Amazon S3 (or R2, MinIO, B2, Wasabi) servers; passwords and secret keys live in the Keychain
-- Browse a server in any pane like a local folder: tabs, filter, Flat View, folder sizes, Compare Folders all work
-- Copy, move, drag and paste between your Mac and a server, or server to server
-- Transfer queue in the toolbar: live speed and time left, pause, resume, cancel and retry (retry skips files already done), adjustable concurrency
-- Open or Edit a remote file: Parallax downloads a working copy and uploads every save back automatically
-- Synchronize Folders: one-way sync between panes with a preview of every new, changed and deleted item, each switchable
-- S3 Copy Link makes a presigned URL (1 hour, 1 day or 7 days); SFTP key authentication (Ed25519, RSA); host keys are trusted on first use and changes are blocked
-- SFTP uses a patched copy of [Citadel](https://github.com/orlandos-nl/Citadel) in `Vendor/Citadel` (see `PATCHES.md`)
+```bash
+PARALLAX_ZIP_SELFTEST=1 .build/debug/Parallax
+```
 
+## Acknowledgements
+
+- [Citadel](https://github.com/orlandos-nl/Citadel) for SFTP (a patched copy lives in `Vendor/Citadel`; see `PATCHES.md`)
+- [SwiftNIO SSH](https://github.com/apple/swift-nio-ssh) (via [a fork](https://github.com/Wellz26/swift-nio-ssh) that Citadel uses), [SwiftNIO](https://github.com/apple/swift-nio) and [Swift Crypto](https://github.com/apple/swift-crypto)
+- [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the terminal drawer

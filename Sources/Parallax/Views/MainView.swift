@@ -18,13 +18,7 @@ struct MainView: View {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 190, ideal: 232, max: 340)
         } detail: {
-            VStack(spacing: 0) {
-                panes
-                if showFunctionBar {
-                    FunctionBar()
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
+            detail
             .inspector(isPresented: $app.showInspector) {
                 InspectorView()
                     .inspectorColumnWidth(min: 250, ideal: 300, max: 460)
@@ -38,6 +32,7 @@ struct MainView: View {
         .overlay(alignment: .top) { ToastView().padding(.top, 10) }
         .sheet(item: $app.renameTarget) { RenameSheet(item: $0) }
         .sheet(isPresented: $app.showBatchRename) { BatchRenameView() }
+        .sheet(isPresented: $app.showSaveWorkspace) { SaveWorkspaceSheet() }
         .modifier(ServerSheets())
         .alert("Replace existing items?", isPresented: Binding(get: { app.conflict != nil }, set: { if !$0 { app.conflict = nil } }), presenting: app.conflict) { c in
             Button("Keep Both") { c.resolve(.keepBoth) }
@@ -54,8 +49,9 @@ struct MainView: View {
         ) { p in
             Button("Delete \(p.urls.count) Item\(p.urls.count == 1 ? "" : "s")", role: .destructive) { app.deleteImmediately(p.urls) }
         } message: { p in
-            let onServer = p.urls.contains(where: \.isRemote)
-            Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be deleted \(onServer ? "from the server" : "immediately"). This can’t be undone.")
+            let place = p.urls.contains(where: \.isInArchive) ? "from the archive"
+                : p.urls.contains(where: \.isRemote) ? "from the server" : "immediately"
+            Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be deleted \(place). This can’t be undone.")
         }
         .confirmationDialog(
             "Move to Trash?",
@@ -85,6 +81,20 @@ struct MainView: View {
         .onChange(of: app.layout) { _, _ in focus = app.activeSide }
         .tint(accentColor)
         .accentColor(accentColor)
+    }
+
+    private var detail: some View {
+        VStack(spacing: 0) {
+            panes
+            if app.showTerminal {
+                TerminalDrawer()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if showFunctionBar {
+                FunctionBar()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
     }
 
     @ViewBuilder private var panes: some View {
@@ -145,6 +155,7 @@ struct MainView: View {
                 Divider()
                 Button("Batch Rename…") { app.showBatchRename = true }
                 Button("Compress Selection") { app.compress() }
+                Button(app.showTerminal ? "Hide Terminal Drawer" : "Show Terminal Drawer") { app.toggleTerminal() }
                 Button("Open Terminal Here") { app.openTerminal() }
             } label: {
                 Label("Actions", systemImage: "bolt.circle")

@@ -71,6 +71,7 @@ final class IconCache {
 
     /// Folder icon for a server location; the server root gets a network drive icon.
     private func remoteFolder(_ url: URL) -> NSImage {
+        if let a = url.archiveFile, url.remotePath == "/" { return icon(for: a) }
         let key = (url.isRoot ? "remote:root" : "remote:folder") as NSString
         if let img = cache.object(forKey: key) { return img }
         let img = url.isRoot
@@ -244,18 +245,23 @@ struct WindowAccessor: NSViewRepresentable {
 extension URL {
     var displayName: String {
         if isRemote {
-            if remotePath == "/" { return ServerDirectory.server(remoteServerID)?.displayName ?? "Server" }
+            if remotePath == "/" {
+                if let a = archiveFile { return a.lastPathComponent }
+                return ServerDirectory.server(remoteServerID)?.displayName ?? "Server"
+            }
             return (remotePath as NSString).lastPathComponent
         }
         return FileManager.default.displayName(atPath: path)
     }
-    var isRoot: Bool { isRemote ? remotePath == "/" : standardizedFileURL.path == "/" }
+    var isRoot: Bool { isRemote ? remotePath == "/" && !isInArchive : standardizedFileURL.path == "/" }
 
     var pathComponentsURLs: [URL] {
         if isRemote {
             var list = [canonical]
             var u = canonical
             while u.remotePath != "/" { u = u.parentURL; list.insert(u, at: 0) }
+            // Inside an archive, the crumbs continue from the folder that holds it.
+            if let a = archiveFile { return a.deletingLastPathComponent().pathComponentsURLs + list }
             return list
         }
         var list: [URL] = []
@@ -269,6 +275,7 @@ extension URL {
     }
 
     var abbreviatedPath: String {
+        if let a = archiveFile { return a.abbreviatedPath + (remotePath == "/" ? "" : remotePath) }
         if isRemote, let s = ServerDirectory.server(remoteServerID) { return s.publicAddress(remotePath) }
         return (path as NSString).abbreviatingWithTildeInPath
     }
