@@ -27,3 +27,7 @@ open build/Parallax.app
 - Sidebar: editable Favorites (drag folders in), volumes with capacity bars and eject, Recents, lazy folder tree
 - Finder tags, cut/copy/paste files, Open With, Show Package Contents, Compress to ZIP, Reveal in Finder
 - Auto-refresh on disk changes; restores tabs between launches
+- Settings (⌘,) with six tabs: General (startup folders, folder opening), Appearance (theme, accent colour, row size, date style), Panes & Lists (default view, columns, clutter hiding), File Operations (conflict and drag defaults, trash confirmation, sounds), Keyboard and Advanced (terminal and editor apps, Full Disk Access status, export/import/reset)
+- Keyboard presets — Directory Opus, Commander and Finder — with every command rebindable, conflict detection and search
+- Edit in Text Editor (F4 / ⌘E) opens files in your chosen editor
+

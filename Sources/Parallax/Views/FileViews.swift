@@ -10,11 +10,23 @@ struct FileTableView: View {
     var focus: FocusState<Pane.Side?>.Binding
     @State private var columns = TableColumnCustomization<FileItem>()
     @State private var dropTargeted = false
+    @AppStorage(Pref.density) private var densityRaw = RowDensity.regular.rawValue
+    @AppStorage(Pref.dateStyle) private var dateStyleRaw = DateStyle.relative.rawValue
+    @AppStorage(Pref.colSize) private var colSize = true
+    @AppStorage(Pref.colKind) private var colKind = true
+    @AppStorage(Pref.colModified) private var colModified = true
+    @AppStorage(Pref.colCreated) private var colCreated = false
+    @AppStorage(Pref.colExt) private var colExt = false
+
+    private var density: RowDensity { RowDensity(rawValue: densityRaw) ?? .regular }
+    private var dateStyle: DateStyle { DateStyle(rawValue: dateStyleRaw) ?? .relative }
+    private func vis(_ on: Bool) -> Visibility { on ? .visible : .hidden }
+    private var columnKey: String { "\(colSize)\(colKind)\(colModified)\(colCreated)\(colExt)" }
 
     var body: some View {
         Table(of: FileItem.self, selection: $tab.selection, sortOrder: Binding(get: { tab.sortOrder }, set: { tab.setSort($0) }), columnCustomization: $columns) {
             TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
-                NameCell(item: item, flat: tab.flatView, sizing: tab.sizing.contains(item.url))
+                NameCell(item: item, flat: tab.flatView, sizing: tab.sizing.contains(item.url), density: density)
             }
             .width(min: 140, ideal: 210)
             .customizationID("name")
@@ -34,32 +46,35 @@ struct FileTableView: View {
             }
             .width(min: 54, ideal: 70, max: 110)
             .customizationID("size")
+            .defaultVisibility(vis(colSize))
 
             TableColumn("Kind", value: \.kind) { item in
                 Text(item.kind).foregroundStyle(.secondary).lineLimit(1)
             }
             .width(min: 50, ideal: 80)
             .customizationID("kind")
+            .defaultVisibility(vis(colKind))
 
             TableColumn("Date Modified", value: \.modified) { item in
-                Text(Fmt.date.string(from: item.modified)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                Text(Fmt.date(item.modified, style: dateStyle)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
             }
             .width(min: 80, ideal: 120)
             .customizationID("modified")
+            .defaultVisibility(vis(colModified))
 
             TableColumn("Date Created", value: \.created) { item in
-                Text(Fmt.date.string(from: item.created)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                Text(Fmt.date(item.created, style: dateStyle)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
             }
             .width(min: 80, ideal: 120)
             .customizationID("created")
-            .defaultVisibility(.hidden)
+            .defaultVisibility(vis(colCreated))
 
             TableColumn("Extension", value: \.ext) { item in
                 Text(item.ext.uppercased()).foregroundStyle(.secondary).font(.system(size: 11, design: .monospaced))
             }
             .width(min: 40, ideal: 60, max: 90)
             .customizationID("ext")
-            .defaultVisibility(.hidden)
+            .defaultVisibility(vis(colExt))
         } rows: {
             ForEach(tab.visible) { item in
                 TableRow(item)
@@ -67,6 +82,10 @@ struct FileTableView: View {
             }
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .font(.system(size: density.fontSize))
+        // Column defaults only apply to a fresh layout, so rebuild the table when they (or row density) change.
+        .id(columnKey + densityRaw)
+        .onChange(of: columnKey) { _, _ in columns = TableColumnCustomization() }
         .focused(focus, equals: side)
         .contextMenu(forSelectionType: URL.self) { urls in
             FileContextMenu(urls: Array(urls), tab: tab)
@@ -92,12 +111,13 @@ struct NameCell: View {
     let item: FileItem
     let flat: Bool
     let sizing: Bool
+    var density: RowDensity = .regular
 
     var body: some View {
         HStack(spacing: 6) {
             Image(nsImage: IconCache.shared.icon(for: item))
                 .resizable()
-                .frame(width: 17, height: 17)
+                .frame(width: density.iconSize, height: density.iconSize)
             Text(flat ? item.relativePath : item.name)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -117,6 +137,7 @@ struct NameCell: View {
                 }
             }
         }
+        .padding(.vertical, density.padding)
         .opacity(item.isHidden ? 0.5 : 1)
     }
 }
@@ -324,7 +345,7 @@ struct FileContextMenu: View {
                 Button("Calculate Size") { tab.calculateFolderSizes(only: [s.url]) }
             }
             Divider()
-            Button("Move to Trash") { app.trash(urls) }
+            Button("Move to Trash") { app.requestTrash(urls) }
             Button("Delete Immediately…") { app.requestDeleteImmediately(urls) }
         }
     }

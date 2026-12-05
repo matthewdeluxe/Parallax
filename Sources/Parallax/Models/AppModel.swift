@@ -26,6 +26,8 @@ struct PaletteCommand: Identifiable {
 
 @Observable @MainActor
 final class AppModel {
+    /// The running app's model (one main window), for debug hooks.
+    nonisolated(unsafe) static weak var current: AppModel?
     enum Layout: String, CaseIterable, Identifiable {
         case single, dual, vertical
         var id: String { rawValue }
@@ -56,6 +58,8 @@ final class AppModel {
     var quickLookURL: URL?
     var conflict: ConflictPrompt?
     var deletePrompt: DeletePrompt?
+    var trashPrompt: DeletePrompt?
+    let keymap = Keymap()
     var ops: [FileOperation] = []
     var favorites: [URL] { didSet { UserDefaults.standard.set(favorites.map(\.path), forKey: "favorites") } }
     var recents: [URL] = []
@@ -70,10 +74,10 @@ final class AppModel {
     @ObservationIgnored private var cutState: (urls: [URL], changeCount: Int)?
 
     init() {
+        Pref.register()
         let d = UserDefaults.standard
-        d.register(defaults: ["foldersFirst": true, "showFunctionBar": true, "restoreSession": true, "showHiddenDefault": false])
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let hidden = d.bool(forKey: "showHiddenDefault")
+        let hidden = d.bool(forKey: Pref.showHiddenDefault)
         showHidden = hidden
         layout = Layout(rawValue: d.string(forKey: "layout") ?? "") ?? .dual
         let favs = d.stringArray(forKey: "favorites")?.map { URL(fileURLWithPath: $0) }
@@ -81,25 +85,33 @@ final class AppModel {
             + [URL(fileURLWithPath: "/Applications")]
         recents = (d.stringArray(forKey: "recents") ?? []).map { URL(fileURLWithPath: $0) }
 
-        func restored(_ key: String, fallback: URL) -> [URL] {
-            guard d.bool(forKey: "restoreSession") else { return [fallback] }
-            let urls = (d.stringArray(forKey: key) ?? []).map { URL(fileURLWithPath: $0) }
-                .filter { FileManager.default.fileExists(atPath: $0.path) }
-            return urls.isEmpty ? [fallback] : urls
+        let mode = Pref.value(Pref.startupMode, StartupMode.restore)
+        func existing(_ path: String, _ fallback: URL) -> URL {
+            FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : fallback
         }
-        let ff = d.bool(forKey: "foldersFirst")
-        let factory: (URL) -> BrowserTab = { BrowserTab(url: $0, showHidden: hidden, foldersFirst: ff) }
-        left = Pane(side: .left, urls: restored("session.left", fallback: home), makeTab: factory)
-        right = Pane(side: .right, urls: restored("session.right", fallback: home.appendingPathComponent("Downloads")), makeTab: factory)
+        func startURLs(_ sessionKey: String, _ folderKey: String, fallback: URL) -> [URL] {
+            switch mode {
+            case .home: return [fallback]
+            case .folders: return [existing(Pref.string(folderKey), fallback)]
+            case .restore:
+                let urls = (d.stringArray(forKey: sessionKey) ?? []).map { URL(fileURLWithPath: $0) }
+                    .filter { FileManager.default.fileExists(atPath: $0.path) }
+                return urls.isEmpty ? [fallback] : urls
+            }
+        }
+        let factory: (URL) -> BrowserTab = { BrowserTab(url: $0, showHidden: hidden) }
+        left = Pane(side: .left, urls: startURLs("session.left", Pref.startLeft, fallback: home), makeTab: factory)
+        right = Pane(side: .right, urls: startURLs("session.right", Pref.startRight, fallback: home.appendingPathComponent("Downloads")), makeTab: factory)
 
         for pane in [left, right] {
             pane.makeTab = { [weak self] url in
-                let t = BrowserTab(url: url, showHidden: self?.showHidden ?? false, foldersFirst: UserDefaults.standard.bool(forKey: "foldersFirst"))
+                let t = BrowserTab(url: url, showHidden: self?.showHidden ?? false)
                 t.onNavigate = { [weak self] u in self?.didNavigate(to: u) }
                 return t
             }
             for t in pane.tabs { t.onNavigate = { [weak self] u in self?.didNavigate(to: u) } }
         }
+        AppModel.current = self
     }
 
     // MARK: Accessors
@@ -181,11 +193,18 @@ final class AppModel {
         let folders = items.filter(\.isDirectory)
         let files = items.filter { !$0.isDirectory }
         if let first = folders.first {
-            tab.navigate(to: first.navigationURL)
-            // Additional folders open in new tabs, Opus-style.
             let pane = left.tabs.contains { $0 === tab } ? left : right
-            for f in folders.dropFirst() { pane.newTab(url: f.navigationURL) }
-            pane.activeTabID = tab.id
+            if Pref.value(Pref.folderOpenMode, FolderOpenMode.sameTab) == .newTab {
+                var last: BrowserTab?
+                for f in folders { last = pane.newTab(url: f.navigationURL) }
+                if let last { pane.activeTabID = last.id }
+            } else {
+                tab.navigate(to: first.navigationURL)
+                // Additional folders open in new tabs, Opus-style.
+                for f in folders.dropFirst() { pane.newTab(url: f.navigationURL) }
+                pane.activeTabID = tab.id
+            }
+            saveSession()
         }
         for f in files { NSWorkspace.shared.open(f.url) }
     }
@@ -241,6 +260,29 @@ final class AppModel {
         for t in left.tabs + right.tabs { t.setFoldersFirst(v) }
     }
 
+    /// Opens the Settings window through the app menu's own Settings… item (⌘,).
+    static func openSettings() {
+        guard let appMenu = NSApp.mainMenu?.items.first?.submenu,
+              let i = appMenu.items.firstIndex(where: { $0.keyEquivalent == "," }) else { return }
+        appMenu.performActionForItem(at: i)
+    }
+
+    func recomputeAll() {
+        for t in left.tabs + right.tabs { t.recompute() }
+    }
+
+    /// Re-reads every preference after Settings are imported or reset.
+    func reloadPreferences() {
+        Pref.register()
+        let d = UserDefaults.standard
+        keymap.reloadFromDefaults()
+        Pref.value(Pref.appearance, AppearanceMode.system).apply()
+        layout = Layout(rawValue: d.string(forKey: Pref.layout) ?? "") ?? .dual
+        if let favs = d.stringArray(forKey: "favorites") { favorites = favs.map { URL(fileURLWithPath: $0) } }
+        setFoldersFirst(Pref.bool(Pref.foldersFirst))
+        recomputeAll()
+    }
+
     func toggleQuickLook() {
         if quickLookURL != nil { quickLookURL = nil; return }
         quickLookURL = activeTab.selectedURLs.first
@@ -288,6 +330,8 @@ final class AppModel {
         }
         if conflicts.isEmpty {
             runTransfer(urls, to: dest, kind: kind, policy: .keepBoth)
+        } else if let policy = Pref.value(Pref.conflictDefault, ConflictDefault.ask).policy {
+            runTransfer(urls, to: dest, kind: kind, policy: policy)
         } else {
             conflict = ConflictPrompt(names: conflicts.map(\.lastPathComponent), destination: dest) { [weak self] policy in
                 self?.runTransfer(urls, to: dest, kind: kind, policy: policy)
@@ -319,6 +363,7 @@ final class AppModel {
                 } else if op.state != .cancelled {
                     op.progress = 1
                     op.state = .finished
+                    self.playSound("Glass")
                 }
                 self.refreshAll()
                 self.retire(op)
@@ -341,6 +386,17 @@ final class AppModel {
         right.tab.reload()
     }
 
+    func playSound(_ name: String) {
+        if Pref.bool(Pref.playSounds) { NSSound(named: name)?.play() }
+    }
+
+    /// Trash, asking first when the "Confirm before moving to Trash" preference is on.
+    func requestTrash(_ urls: [URL]? = nil) {
+        let urls = target(urls)
+        guard !urls.isEmpty else { return }
+        if Pref.bool(Pref.confirmTrash) { trashPrompt = DeletePrompt(urls: urls) } else { trash(urls) }
+    }
+
     func trash(_ urls: [URL]? = nil) {
         let urls = target(urls)
         guard !urls.isEmpty else { return }
@@ -357,7 +413,7 @@ final class AppModel {
         }
         if !moved.isEmpty {
             undoStack.append(.trashed(moved))
-            NSSound(named: "Pop")?.play()
+            playSound("Pop")
             showToast("Moved \(moved.count) item\(moved.count == 1 ? "" : "s") to Trash — ⌘Z to undo", symbol: "trash.fill")
         }
         if !failed.isEmpty { showToast("Couldn’t trash \(failed.joined(separator: ", "))", symbol: "exclamationmark.triangle.fill") }
@@ -550,10 +606,13 @@ final class AppModel {
         guard !urls.isEmpty else { return false }
         let flags = NSEvent.modifierFlags
         let kind: TransferKind
+        let drag = Pref.value(Pref.dragDefault, DragDefault.automatic)
         if flags.contains(.option) {
             kind = .copy
         } else if flags.contains(.command) {
             kind = .move
+        } else if drag != .automatic {
+            kind = drag == .copy ? .copy : .move
         } else {
             let dv = (try? dest.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
             let sv = (try? urls[0].resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
@@ -573,8 +632,18 @@ final class AppModel {
     func openTerminal(at url: URL? = nil) {
         var dir = url ?? activeTab.url
         if let u = url, !(FileItem(url: u)?.isDirectory ?? true) { dir = u.deletingLastPathComponent() }
-        guard let term = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
+        let chosen = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Pref.string(Pref.terminalApp))
+        guard let term = chosen ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
         NSWorkspace.shared.open([dir], withApplicationAt: term, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    /// Opens the selected files in the text editor chosen in Settings › Advanced.
+    func edit(_ urls: [URL]? = nil) {
+        let files = (urls.map { u in u.compactMap { FileItem(url: $0) } } ?? activeTab.selectedItems).filter { !$0.isDirectory }
+        guard !files.isEmpty else { NSSound.beep(); return }
+        let chosen = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Pref.string(Pref.editorApp))
+        guard let editor = chosen ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit") else { return }
+        NSWorkspace.shared.open(files.map(\.url), withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
     }
 
     func getInfo() {
@@ -602,57 +671,83 @@ final class AppModel {
         guard let w = NSApp.keyWindow else { return false }
         let isQL = w is QLPreviewPanel
         guard w === mainWindow || isQL, w.attachedSheet == nil, !showPalette, renameTarget == nil, !showBatchRename else { return false }
+        // While typing in a text field, plain keys belong to the field; menu shortcuts still work through the menu bar.
         if !isQL, w.firstResponder is NSText { return false }
-        let flags = e.modifierFlags.intersection([.command, .option, .control, .shift])
-        switch e.keyCode {
-        case 49 where flags.isEmpty: // Space
-            toggleQuickLook(); return true
-        case 48 where flags.isEmpty || flags == .shift: // Tab
-            guard !isQL else { return false }
-            switchPane(); return true
-        case 51 where flags.isEmpty: // Backspace → parent (Opus)
-            guard !isQL else { return false }
-            activeTab.goUp(); return true
-        case 36 where flags.isEmpty, 76 where flags.isEmpty: // Return / Enter → open
-            guard !isQL else { return false }
-            openSelection(); return true
-        case 120 where flags.isEmpty: // F2 → rename
-            if let i = activeTab.selectedItems.first { renameTarget = i }
-            return true
-        default:
-            return false
+        guard let combo = KeyCombo(event: e), let action = keymap.action(for: combo) else { return false }
+        if isQL && action != .quickLook { return false }
+        perform(action)
+        return true
+    }
+
+    /// Runs a bindable command. Used by menus, the key handler, the function bar and the palette.
+    func perform(_ a: ShortcutAction) {
+        switch a {
+        case .open: openSelection()
+        case .edit: edit()
+        case .quickLook: toggleQuickLook()
+        case .rename: if let i = activeTab.selectedItems.first { renameTarget = i }
+        case .batchRename: showBatchRename = true
+        case .newFolder: newFolder()
+        case .newFile: newFile()
+        case .duplicate: duplicate()
+        case .compress: compress()
+        case .trash: requestTrash()
+        case .deleteImmediately: requestDeleteImmediately()
+        case .copyPath: copyPath()
+        case .calcSizes: calculateSizes()
+        case .copyToOther: copyToOther()
+        case .moveToOther: moveToOther()
+        case .back: activeTab.goBack()
+        case .forward: activeTab.goForward()
+        case .up: activeTab.goUp()
+        case .goToFolder: editPathToken += 1
+        case .home: go(to: FileManager.default.homeDirectoryForCurrentUser)
+        case .refresh: refreshAll()
+        case .newTab: newTab()
+        case .closeTab:
+            // ⌘W in another window (Settings, Quick Look) closes that window, not a tab.
+            if let w = NSApp.keyWindow, w !== mainWindow { w.performClose(nil) } else { closeTab() }
+        case .nextTab: activePane.selectTab(offset: 1)
+        case .previousTab: activePane.selectTab(offset: -1)
+        case .switchPane: switchPane()
+        case .swapPanes: swapPanes()
+        case .sameFolder: sameFolderInOtherPane()
+        case .compare: compareFolders()
+        case .palette: showPalette = true
+        case .filter: focusFilterToken += 1
+        case .toggleHidden: toggleHidden()
+        case .flatView: activeTab.setFlatView(!activeTab.flatView)
+        case .listView: activeTab.viewMode = .list
+        case .iconView: activeTab.viewMode = .icons
+        case .inspector: getInfo()
+        case .terminal: openTerminal()
         }
     }
+
+    /// Display string for an action's first shortcut (for the palette and function bar).
+    func shortcutLabel(_ a: ShortcutAction) -> String? { keymap.combos(a).first?.display }
 
     // MARK: Command palette
 
     func paletteCommands() -> [PaletteCommand] {
-        var c: [PaletteCommand] = [
-            .init(id: "newtab", title: "New Tab", symbol: "plus.square.on.square", shortcut: "⌘T") { [unowned self] in newTab() },
-            .init(id: "newfolder", title: "New Folder", symbol: "folder.badge.plus", shortcut: "F7") { [unowned self] in newFolder() },
-            .init(id: "newfile", title: "New Empty File", symbol: "doc.badge.plus", shortcut: "⌥⌘N") { [unowned self] in newFile() },
-            .init(id: "copyother", title: "Copy Selection to Other Pane", symbol: "doc.on.doc", shortcut: "F5") { [unowned self] in copyToOther() },
-            .init(id: "moveother", title: "Move Selection to Other Pane", symbol: "arrow.right.doc.on.clipboard", shortcut: "F6") { [unowned self] in moveToOther() },
-            .init(id: "trash", title: "Move to Trash", symbol: "trash", shortcut: "⌘⌫") { [unowned self] in trash() },
-            .init(id: "rename", title: "Rename…", symbol: "character.cursor.ibeam", shortcut: "F2") { [unowned self] in if let i = activeTab.selectedItems.first { renameTarget = i } },
-            .init(id: "batch", title: "Batch Rename…", symbol: "textformat.abc", shortcut: "⇧⌘R") { [unowned self] in showBatchRename = true },
-            .init(id: "dup", title: "Duplicate", symbol: "plus.square.on.square", shortcut: "⌘D") { [unowned self] in duplicate() },
-            .init(id: "zip", title: "Compress to ZIP", symbol: "doc.zipper") { [unowned self] in compress() },
-            .init(id: "sizes", title: "Calculate Folder Sizes", symbol: "chart.pie", shortcut: "⌥⌘S") { [unowned self] in calculateSizes() },
-            .init(id: "flat", title: activeTab.flatView ? "Exit Flat View" : "Flat View (show all files in subfolders)", symbol: "list.bullet.indent", shortcut: "⌥⌘F") { [unowned self] in activeTab.setFlatView(!activeTab.flatView) },
-            .init(id: "compare", title: "Compare Folders (select differences)", symbol: "arrow.left.arrow.right", shortcut: "⌥⌘C") { [unowned self] in compareFolders() },
-            .init(id: "swap", title: "Swap Panes", symbol: "arrow.left.arrow.right.square", shortcut: "⌘U") { [unowned self] in swapPanes() },
-            .init(id: "same", title: "Show Same Folder in Other Pane", symbol: "equal.square", shortcut: "⌘=") { [unowned self] in sameFolderInOtherPane() },
-            .init(id: "hidden", title: showHidden ? "Hide Hidden Files" : "Show Hidden Files", symbol: "eye", shortcut: "⇧⌘.") { [unowned self] in toggleHidden() },
-            .init(id: "inspector", title: "Toggle Inspector", symbol: "sidebar.right", shortcut: "⌘I") { [unowned self] in getInfo() },
-            .init(id: "terminal", title: "Open Terminal Here", symbol: "terminal", shortcut: "F9") { [unowned self] in openTerminal() },
-            .init(id: "finder", title: "Reveal in Finder", symbol: "macwindow") { [unowned self] in revealInFinder() },
-            .init(id: "copypath", title: "Copy Path", symbol: "link", shortcut: "⌥⌘P") { [unowned self] in copyPath() },
+        var c: [PaletteCommand] = ShortcutAction.allCases.map { a in
+            let title: String = switch a {
+            case .flatView: activeTab.flatView ? "Exit Flat View" : "Flat View (show all files in subfolders)"
+            case .toggleHidden: showHidden ? "Hide Hidden Files" : "Show Hidden Files"
+            case .compare: "Compare Folders (select differences)"
+            case .rename, .batchRename, .goToFolder, .deleteImmediately: a.title + "…"
+            default: a.title
+            }
+            return PaletteCommand(id: a.rawValue, title: title, symbol: a.symbol, shortcut: shortcutLabel(a)) { [unowned self] in perform(a) }
+        }
+        .filter { $0.id != ShortcutAction.palette.rawValue }
+        c += [
             .init(id: "selectall", title: "Select All", symbol: "checkmark.circle", shortcut: "⌘A") { [unowned self] in activeTab.selectAll() },
             .init(id: "invert", title: "Invert Selection", symbol: "circle.lefthalf.filled", shortcut: "⇧⌘I") { [unowned self] in activeTab.invertSelection() },
             .init(id: "undo", title: "Undo Last File Operation", symbol: "arrow.uturn.backward", shortcut: "⌘Z") { [unowned self] in undo() },
-            .init(id: "goto", title: "Go to Folder…", symbol: "arrow.right.circle", shortcut: "⇧⌘G") { [unowned self] in editPathToken += 1 },
+            .init(id: "finder", title: "Reveal in Finder", symbol: "macwindow") { [unowned self] in revealInFinder() },
             .init(id: "fav", title: "Add Current Folder to Favorites", symbol: "star") { [unowned self] in addFavorite(activeTab.url) },
+            .init(id: "settings", title: "Settings…", symbol: "gearshape", shortcut: "⌘,") { AppModel.openSettings() },
         ]
         for l in Layout.allCases {
             c.append(.init(id: "layout.\(l.rawValue)", title: "Layout: \(l.title)", symbol: l.symbol) { [unowned self] in withAnimation { layout = l } })

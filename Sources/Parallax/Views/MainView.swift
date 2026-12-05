@@ -3,7 +3,13 @@ import QuickLook
 
 struct MainView: View {
     @Environment(AppModel.self) private var app
-    @AppStorage("showFunctionBar") private var showFunctionBar = true
+    @AppStorage(Pref.showFunctionBar) private var showFunctionBar = true
+    @AppStorage(Pref.accent) private var accent = AccentChoice.system.rawValue
+
+    private var accentColor: Color? {
+        let a = AccentChoice(rawValue: accent) ?? .system
+        return a == .system ? nil : a.color
+    }
     @FocusState private var focus: Pane.Side?
 
     var body: some View {
@@ -49,6 +55,15 @@ struct MainView: View {
         } message: { p in
             Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be deleted immediately. This can’t be undone.")
         }
+        .confirmationDialog(
+            "Move to Trash?",
+            isPresented: Binding(get: { app.trashPrompt != nil }, set: { if !$0 { app.trashPrompt = nil } }),
+            presenting: app.trashPrompt
+        ) { p in
+            Button("Move \(p.urls.count) Item\(p.urls.count == 1 ? "" : "s") to Trash") { app.trash(p.urls) }
+        } message: { p in
+            Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be moved to the Trash. You can undo this with ⌘Z.")
+        }
         .quickLookPreview($app.quickLookURL, in: app.quickLookItems)
         .onChange(of: app.quickLookURL) { _, u in
             if let u, app.activeTab.visible.contains(where: { $0.url == u }), app.activeTab.selection.count <= 1 {
@@ -66,6 +81,8 @@ struct MainView: View {
         .onChange(of: app.activeSide) { _, s in if focus != s { focus = s } }
         .onChange(of: focus) { _, f in if let f { app.activate(f) } }
         .onChange(of: app.layout) { _, _ in focus = app.activeSide }
+        .tint(accentColor)
+        .accentColor(accentColor)
     }
 
     @ViewBuilder private var panes: some View {
@@ -165,21 +182,21 @@ struct ToastView: View {
 struct FunctionBar: View {
     @Environment(AppModel.self) private var app
 
+    private static let slots: [(ShortcutAction, String)] = [
+        (.rename, "Rename"), (.quickLook, "View"), (.edit, "Edit"), (.copyToOther, "Copy"),
+        (.moveToOther, "Move"), (.newFolder, "New Folder"), (.trash, "Trash"), (.terminal, "Terminal"),
+    ]
+
     var body: some View {
         HStack(spacing: 6) {
-            key("F2", "Rename", "character.cursor.ibeam") { if let i = app.activeTab.selectedItems.first { app.renameTarget = i } }
-            key("F3", "View", "eye") { app.toggleQuickLook() }
-            key("F4", "Open", "arrow.up.forward.app") { app.openSelection() }
-            key("F5", "Copy", "doc.on.doc") { app.copyToOther() }
-            key("F6", "Move", "arrow.right.doc.on.clipboard") { app.moveToOther() }
-            key("F7", "New Folder", "folder.badge.plus") { app.newFolder() }
-            key("F8", "Trash", "trash") { app.trash() }
-            key("F9", "Terminal", "terminal") { app.openTerminal() }
+            ForEach(Self.slots, id: \.0) { action, title in
+                key(label(for: action), title, action.symbol) { app.perform(action) }
+            }
             Spacer(minLength: 4)
-            Button { app.calculateSizes() } label: { Image(systemName: "chart.pie") }.help("Calculate folder sizes (⌥⌘S)")
-            Button { app.compareFolders() } label: { Image(systemName: "arrow.left.arrow.right") }.help("Compare folders (⌥⌘C)").disabled(!app.isDual)
-            Button { app.swapPanes() } label: { Image(systemName: "arrow.triangle.swap") }.help("Swap panes (⌘U)").disabled(!app.isDual)
-            Button { app.sameFolderInOtherPane() } label: { Image(systemName: "equal.square") }.help("Same folder in other pane (⌘=)").disabled(!app.isDual)
+            Button { app.perform(.calcSizes) } label: { Image(systemName: "chart.pie") }.help(help(.calcSizes))
+            Button { app.perform(.compare) } label: { Image(systemName: "arrow.left.arrow.right") }.help(help(.compare)).disabled(!app.isDual)
+            Button { app.perform(.swapPanes) } label: { Image(systemName: "arrow.triangle.swap") }.help(help(.swapPanes)).disabled(!app.isDual)
+            Button { app.perform(.sameFolder) } label: { Image(systemName: "equal.square") }.help(help(.sameFolder)).disabled(!app.isDual)
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 10)
@@ -188,15 +205,27 @@ struct FunctionBar: View {
         .overlay(alignment: .top) { Divider() }
     }
 
-    private func key(_ k: String, _ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+    /// Prefer a function key for the keycap; otherwise the first shortcut; otherwise nothing.
+    private func label(for a: ShortcutAction) -> String? {
+        let combos = app.keymap.combos(a)
+        return (combos.first(where: { $0.isFunctionKey }) ?? combos.first)?.display
+    }
+
+    private func help(_ a: ShortcutAction) -> String {
+        label(for: a).map { "\(a.title) (\($0))" } ?? a.title
+    }
+
+    private func key(_ k: String?, _ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Text(k)
-                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1.5)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(.secondary.opacity(0.18)))
-                    .foregroundStyle(.secondary)
+                if let k {
+                    Text(k)
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(.secondary.opacity(0.18)))
+                        .foregroundStyle(.secondary)
+                }
                 Image(systemName: symbol).font(.system(size: 11))
                 Text(title).font(.system(size: 11.5, weight: .medium))
             }

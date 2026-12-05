@@ -39,7 +39,7 @@ final class BrowserTab: Identifiable {
     private(set) var showHidden: Bool
     private(set) var flatView = false
     var foldersFirst = true
-    var viewMode: ViewMode = .list
+    var viewMode: ViewMode = .list { didSet { if oldValue != viewMode { autoIconsReset() } } }
     var iconSize: Double = 64
     private(set) var isLoading = false
     private(set) var error: String?
@@ -55,11 +55,31 @@ final class BrowserTab: Identifiable {
     @ObservationIgnored private var reloadTask: Task<Void, Never>?
     @ObservationIgnored var onNavigate: ((URL) -> Void)?
 
-    init(url: URL, showHidden: Bool, foldersFirst: Bool = true) {
+    @ObservationIgnored private var autoIcons = false
+
+    init(url: URL, showHidden: Bool) {
         self.url = url.standardizedFileURL
         self.showHidden = showHidden
-        self.foldersFirst = foldersFirst
+        self.foldersFirst = Pref.bool(Pref.foldersFirst)
+        self.viewMode = Pref.value(Pref.defaultViewMode, ViewMode.list)
+        applyMediaViewMode()
         load(selecting: nil, preserve: false)
+    }
+
+    /// Pictures and Movies (and folders inside them) open as icons when that preference is on.
+    private func applyMediaViewMode() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let media = ["Pictures", "Movies"].map { home.appendingPathComponent($0).path }
+        let inMedia = media.contains { url.path == $0 || url.path.hasPrefix($0 + "/") }
+        applyingAuto = true
+        defer { applyingAuto = false }
+        if inMedia && Pref.bool(Pref.mediaFoldersAsIcons) && viewMode == .list {
+            viewMode = .icons
+            autoIcons = true
+        } else if !inMedia && autoIcons {
+            viewMode = Pref.value(Pref.defaultViewMode, ViewMode.list)
+            autoIcons = false
+        }
     }
 
     var title: String { url.isRoot ? (url.displayName) : url.displayName }
@@ -99,6 +119,7 @@ final class BrowserTab: Identifiable {
 
     private func go(to u: URL, selecting: URL?) {
         url = u
+        applyMediaViewMode()
         selection = []
         filter = ""
         flatView = false
@@ -201,6 +222,7 @@ final class BrowserTab: Identifiable {
     func recompute() {
         var list = items
         if !showHidden { list = list.filter { !$0.isHidden } }
+        if Pref.bool(Pref.hideClutter) { list = list.filter { !Clutter.isClutter($0.name) } }
         let f = filter.trimmingCharacters(in: .whitespaces)
         if !f.isEmpty {
             if f.contains("*") || f.contains("?") {
@@ -238,6 +260,10 @@ final class BrowserTab: Identifiable {
             recompute()
         }
     }
+
+    /// A view mode the user picks by hand sticks, even in media folders.
+    private func autoIconsReset() { if !applyingAuto { autoIcons = false } }
+    @ObservationIgnored private var applyingAuto = false
 
     func selectAll() { selection = Set(visible.map(\.url)) }
     func invertSelection() { selection = Set(visible.map(\.url)).subtracting(selection) }
