@@ -8,6 +8,7 @@ import AppKit
 /// - `PARALLAX_MENUDUMP=1` — prints every menu item's shortcut to stdout.
 /// - `PARALLAX_HIDE_HOME=1` — leaves the home folder out of the sidebar tree (for screenshots).
 /// - `PARALLAX_TERMINAL="command"` — opens the terminal drawer and runs a command in it.
+/// - `PARALLAX_TOOL=disk|dupes|search:words` — opens Disk Usage, Find Duplicates (and runs it) or a search, for the active pane.
 /// - `PARALLAX_LEFT=/path`, `PARALLAX_RIGHT=/path` — point a pane somewhere; `/a/b.zip/inner` opens inside the archive.
 @MainActor
 enum DebugHooks {
@@ -19,6 +20,7 @@ enum DebugHooks {
         ArchiveSelfTest.runIfRequested()
         WorkspaceSelfTest.runIfRequested()
         TerminalSelfTest.runIfRequested()
+        ToolsSelfTest.runIfRequested()
         if let p = env["PARALLAX_PRESET"], let preset = KeymapPreset(rawValue: p) {
             AppModel.current?.keymap.apply(preset)
         }
@@ -31,6 +33,15 @@ enum DebugHooks {
             after(0.8) {
                 app.toggleTerminal()
                 after(1.2) { if !cmd.isEmpty { TerminalSession.shared.send(cmd + "\r") } }
+            }
+        }
+        if let tool = env["PARALLAX_TOOL"], let app = AppModel.current {
+            after(1.2) {
+                if tool == "disk" { app.showDiskUsage() }
+                else if tool == "dupes" { app.findDuplicates() }
+                else if tool.hasPrefix("search:"), let scope = app.activeTab.url.localFolder {
+                    app.runSearch(SearchSpec(query: String(tool.dropFirst(7)), scope: scope, direct: true), in: app.activeTab)
+                }
             }
         }
         if env["PARALLAX_DEMO_SERVERS"] != nil { demoServers(show: env["PARALLAX_SHOW"]) }

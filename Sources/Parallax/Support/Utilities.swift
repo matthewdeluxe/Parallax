@@ -82,6 +82,7 @@ final class IconCache {
     }
 
     func icon(for url: URL) -> NSImage {
+        if url.isSearch { return NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Search") ?? NSImage() }
         if url.isRemote { return remoteFolder(url) }
         let key = url.path as NSString
         if let img = cache.object(forKey: key) { return img }
@@ -244,6 +245,7 @@ struct WindowAccessor: NSViewRepresentable {
 
 extension URL {
     var displayName: String {
+        if let spec = searchSpec { return spec.title }
         if isRemote {
             if remotePath == "/" {
                 if let a = archiveFile { return a.lastPathComponent }
@@ -253,9 +255,10 @@ extension URL {
         }
         return FileManager.default.displayName(atPath: path)
     }
-    var isRoot: Bool { isRemote ? remotePath == "/" && !isInArchive : standardizedFileURL.path == "/" }
+    var isRoot: Bool { isSearch ? false : isRemote ? remotePath == "/" && !isInArchive : standardizedFileURL.path == "/" }
 
     var pathComponentsURLs: [URL] {
+        if let spec = searchSpec { return (spec.scope?.pathComponentsURLs ?? []) + [self] }
         if isRemote {
             var list = [canonical]
             var u = canonical
@@ -275,6 +278,9 @@ extension URL {
     }
 
     var abbreviatedPath: String {
+        if let spec = searchSpec {
+            return "Searching \(spec.scope.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "this Mac") for \(spec.title)"
+        }
         if let a = archiveFile { return a.abbreviatedPath + (remotePath == "/" ? "" : remotePath) }
         if isRemote, let s = ServerDirectory.server(remoteServerID) { return s.publicAddress(remotePath) }
         return (path as NSString).abbreviatingWithTildeInPath

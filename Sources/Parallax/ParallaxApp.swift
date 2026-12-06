@@ -155,6 +155,21 @@ struct AppCommands: Commands {
                 AppModel.openSettings()
             }
         }
+        CommandMenu("Tools") {
+            item(.search, "Search…")
+            item(.diskUsage, "Disk Usage…")
+            item(.findDuplicates, "Find Duplicates…")
+            Divider()
+            item(.linkPanes, app.linkedPanes ? "Unlink Panes" : "Link Panes")
+            Divider()
+            let commands = CommandStore.shared.enabled
+            ForEach(commands) { c in Button(c.name) { app.run(c) } }
+            if !commands.isEmpty { Divider() }
+            Button("Edit Commands…") {
+                UserDefaults.standard.set(SettingsTab.commands.rawValue, forKey: "settingsTab")
+                AppModel.openSettings()
+            }
+        }
         CommandMenu("Pane") {
             item(.switchPane)
             item(.swapPanes)
