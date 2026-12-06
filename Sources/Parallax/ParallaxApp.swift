@@ -68,7 +68,7 @@ struct AppCommands: Commands {
             Divider()
             item(.duplicate)
             item(.compress)
-            item(.rename, "Rename…")
+            item(.rename, "Rename")
             item(.batchRename, "Batch Rename…")
             Divider()
             item(.trash)
@@ -78,8 +78,9 @@ struct AppCommands: Commands {
             item(.closeTab)
         }
         CommandGroup(replacing: .undoRedo) {
-            Button("Undo") { app.undo() }.keyboardShortcut("z")
-            Button("Redo") { NSApp.sendAction(Selector(("redo:")), to: nil, from: nil) }.keyboardShortcut("z", modifiers: [.command, .shift])
+            Button(app.undoMenuTitle) { app.undo() }.keyboardShortcut("z")
+            Button(app.redoMenuTitle) { app.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+            Button("Undo History…") { app.showUndoHistory.toggle() }.keyboardShortcut("z", modifiers: [.command, .option])
         }
         CommandGroup(replacing: .pasteboard) {
             Button("Cut") { app.copy(cut: true) }.keyboardShortcut("x")

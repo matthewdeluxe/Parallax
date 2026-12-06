@@ -68,6 +68,12 @@ final class AppModel {
     var showPalette = false
     var showBatchRename = false
     var renameTarget: FileItem?
+    /// Item being renamed in place.
+    var renaming: URL?
+    /// Unsaved edits made in the Inspector's text editor, by file.
+    var textDrafts: [URL: String] = [:]
+    /// Bumped to give the active pane keyboard focus back (after an inline rename).
+    var refocusToken = 0
     var quickLookURL: URL?
     var conflict: ConflictPrompt?
     var deletePrompt: DeletePrompt?
@@ -86,7 +92,10 @@ final class AppModel {
     /// Quick Look list when previewing a downloaded copy of a remote file.
     var remoteQuickLookItems: [URL]?
 
-    @ObservationIgnored private var undoStack: [UndoRecord] = []
+    /// Finished file operations, oldest first, and ones undone that can be redone (newest undone last).
+    var undoHistory: [UndoEntry] = []
+    var redoHistory: [UndoEntry] = []
+    var showUndoHistory = false
     @ObservationIgnored weak var mainWindow: NSWindow?
     @ObservationIgnored private var keyMonitor: Any?
     @ObservationIgnored private var cutState: (urls: [URL], changeCount: Int)?
@@ -410,8 +419,13 @@ final class AppModel {
                 guard let self else { return }
                 if !result.done.isEmpty {
                     switch kind {
-                    case .copy: self.undoStack.append(.created(result.done.map(\.1)))
-                    case .move: self.undoStack.append(.moved(result.done.map { (from: $0.0, to: $0.1) }))
+                    case .copy:
+                        let n = result.done.count
+                        let same = result.done.allSatisfy { $0.0.deletingLastPathComponent() == dest }
+                        self.recordUndo(.created(result.done.map(\.1)),
+                                        title: same ? "Duplicate \(n == 1 ? "“\(result.done[0].0.lastPathComponent)”" : "\(n) items")"
+                                                    : "Copy \(n == 1 ? "“\(result.done[0].0.lastPathComponent)”" : "\(n) items") to “\(dest.displayName)”")
+                    case .move: self.recordUndo(.moved(result.done.map { (from: $0.0, to: $0.1) }))
                     }
                 }
                 if let err = result.error {
@@ -473,7 +487,7 @@ final class AppModel {
             }
         }
         if !moved.isEmpty {
-            undoStack.append(.trashed(moved))
+            recordUndo(.trashed(moved))
             playSound("Pop")
             showToast("Moved \(moved.count) item\(moved.count == 1 ? "" : "s") to Trash — ⌘Z to undo", symbol: "trash.fill")
         }
@@ -502,7 +516,7 @@ final class AppModel {
         let dest = Naming.uniqueURL(for: activeTab.url.appendingPathComponent("untitled folder"))
         do {
             try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
-            undoStack.append(.created([dest]))
+            recordUndo(.created([dest]), title: "New Folder “\(dest.lastPathComponent)”")
             afterCreate(dest)
         } catch { showToast(error.localizedDescription, symbol: "exclamationmark.triangle.fill") }
     }
@@ -512,7 +526,7 @@ final class AppModel {
         if activeTab.isRemote { newRemoteItem(folder: false); return }
         let dest = Naming.uniqueURL(for: activeTab.url.appendingPathComponent("untitled.txt"))
         if FileManager.default.createFile(atPath: dest.path, contents: Data()) {
-            undoStack.append(.created([dest]))
+            recordUndo(.created([dest]), title: "New File “\(dest.lastPathComponent)”")
             afterCreate(dest)
         } else {
             showToast("Couldn’t create a file here", symbol: "exclamationmark.triangle.fill")
@@ -525,7 +539,7 @@ final class AppModel {
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             tab.setSelection([url])
-            if let item = FileItem(url: url) { self?.renameTarget = item }
+            if let item = FileItem(url: url) { self?.beginRename(item) }
         }
     }
 
@@ -547,7 +561,7 @@ final class AppModel {
         Task.detached { [weak self] in
             let (out, err) = FileWorker.compress(urls, in: dir)
             await MainActor.run {
-                if let out { self?.undoStack.append(.created([out])); op.state = .finished; op.progress = 1 }
+                if let out { self?.recordUndo(.created([out]), title: "Compress to “\(out.lastPathComponent)”"); op.state = .finished; op.progress = 1 }
                 if let err { op.state = .failed(err) }
                 self?.refreshAll()
                 self?.retire(op)
@@ -571,7 +585,7 @@ final class AppModel {
         }
         do {
             try FileManager.default.moveItem(at: item.url, to: dest)
-            undoStack.append(.moved([(from: item.url, to: dest)]))
+            recordUndo(.moved([(from: item.url, to: dest)]))
             activeTab.reload()
             Task { try? await Task.sleep(for: .milliseconds(250)); self.activeTab.setSelection([dest]) }
             return nil
@@ -598,7 +612,7 @@ final class AppModel {
                 try? FileManager.default.moveItem(at: tmp, to: src)
             }
         }
-        if !done.isEmpty { undoStack.append(.moved(done)) }
+        if !done.isEmpty { recordUndo(.moved(done)) }
         showToast("Renamed \(done.count) item\(done.count == 1 ? "" : "s")", symbol: "character.cursor.ibeam")
         refreshAll()
     }
@@ -617,26 +631,7 @@ final class AppModel {
 
     // MARK: Undo
 
-    var canUndo: Bool { !undoStack.isEmpty }
-
-    func undo() {
-        if let r = NSApp.keyWindow?.firstResponder, r is NSText {
-            NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
-            return
-        }
-        guard let rec = undoStack.popLast() else { NSSound.beep(); return }
-        let fm = FileManager.default
-        switch rec {
-        case .moved(let moves):
-            for m in moves.reversed() { try? fm.moveItem(at: m.to, to: m.from) }
-        case .created(let urls):
-            for u in urls { try? fm.trashItem(at: u, resultingItemURL: nil) }
-        case .trashed(let items):
-            for i in items { try? fm.moveItem(at: i.trash, to: i.original) }
-        }
-        showToast("Undid \(rec.label.lowercased())", symbol: "arrow.uturn.backward.circle.fill")
-        refreshAll()
-    }
+    // Undo and redo live in UndoHistory.swift.
 
     // MARK: Clipboard
 
@@ -802,7 +797,7 @@ final class AppModel {
     private func handleKey(_ e: NSEvent) -> Bool {
         guard let w = NSApp.keyWindow else { return false }
         let isQL = w is QLPreviewPanel
-        guard w === mainWindow || isQL, w.attachedSheet == nil, !showPalette, renameTarget == nil, !showBatchRename else { return false }
+        guard w === mainWindow || isQL, w.attachedSheet == nil, !showPalette, renameTarget == nil, renaming == nil, !showBatchRename else { return false }
         // While typing in a text field, plain keys belong to the field; menu shortcuts still work through the menu bar.
         if !isQL, w.firstResponder is NSText { return false }
         // Keys typed into the terminal drawer go to the shell.
@@ -825,7 +820,7 @@ final class AppModel {
         case .open: openSelection()
         case .edit: edit()
         case .quickLook: toggleQuickLook()
-        case .rename: if let i = activeTab.selectedItems.first { renameTarget = i }
+        case .rename: if let i = activeTab.selectedItems.first { beginRename(i) }
         case .batchRename: showBatchRename = true
         case .newFolder: newFolder()
         case .newFile: newFile()
@@ -890,6 +885,8 @@ final class AppModel {
             .init(id: "selectall", title: "Select All", symbol: "checkmark.circle", shortcut: "⌘A") { [unowned self] in activeTab.selectAll() },
             .init(id: "invert", title: "Invert Selection", symbol: "circle.lefthalf.filled", shortcut: "⇧⌘I") { [unowned self] in activeTab.invertSelection() },
             .init(id: "undo", title: "Undo Last File Operation", symbol: "arrow.uturn.backward", shortcut: "⌘Z") { [unowned self] in undo() },
+            .init(id: "redo", title: "Redo File Operation", symbol: "arrow.uturn.forward", shortcut: "⇧⌘Z") { [unowned self] in redo() },
+            .init(id: "undoHistory", title: "Undo History", symbol: "clock.arrow.circlepath", shortcut: "⌥⌘Z") { [unowned self] in showUndoHistory = true },
             .init(id: "finder", title: "Reveal in Finder", symbol: "macwindow") { [unowned self] in revealInFinder() },
             .init(id: "fav", title: "Add Current Folder to Favorites", symbol: "star") { [unowned self] in addFavorite(activeTab.url) },
             .init(id: "settings", title: "Settings…", symbol: "gearshape", shortcut: "⌘,") { AppModel.openSettings() },

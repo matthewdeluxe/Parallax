@@ -154,8 +154,8 @@ extension AppModel {
                 tab.reload()
                 try? await Task.sleep(for: .milliseconds(350))
                 tab.setSelection([url])
-                renameTarget = tab.items.first { $0.url == url }
-                    ?? FileItem(remote: url, entry: RemoteEntry(name: name, isDirectory: folder, size: 0, modified: Date()))
+                beginRename(tab.items.first { $0.url == url }
+                    ?? FileItem(remote: url, entry: RemoteEntry(name: name, isDirectory: folder, size: 0, modified: Date())))
             } catch {
                 showToast(error.localizedDescription, symbol: "exclamationmark.triangle.fill")
             }

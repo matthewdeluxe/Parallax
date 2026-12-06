@@ -9,6 +9,8 @@ import AppKit
 /// - `PARALLAX_HIDE_HOME=1` — leaves the home folder out of the sidebar tree (for screenshots).
 /// - `PARALLAX_TERMINAL="command"` — opens the terminal drawer and runs a command in it.
 /// - `PARALLAX_TOOL=disk|dupes|search:words` — opens Disk Usage, Find Duplicates (and runs it) or a search, for the active pane.
+/// - `PARALLAX_TOOL=rename:name|edit:name|sync2|history` — inline rename, the text editor with an unsaved change,
+///   two-way sync between the panes, or a few file operations followed by the undo history.
 /// - `PARALLAX_LEFT=/path`, `PARALLAX_RIGHT=/path` — point a pane somewhere; `/a/b.zip/inner` opens inside the archive.
 @MainActor
 enum DebugHooks {
@@ -21,6 +23,7 @@ enum DebugHooks {
         WorkspaceSelfTest.runIfRequested()
         TerminalSelfTest.runIfRequested()
         ToolsSelfTest.runIfRequested()
+        PolishSelfTest.runIfRequested()
         if let p = env["PARALLAX_PRESET"], let preset = KeymapPreset(rawValue: p) {
             AppModel.current?.keymap.apply(preset)
         }
@@ -39,6 +42,23 @@ enum DebugHooks {
             after(1.2) {
                 if tool == "disk" { app.showDiskUsage() }
                 else if tool == "dupes" { app.findDuplicates() }
+                else if tool.hasPrefix("rename:") {
+                    if let i = app.activeTab.items.first(where: { $0.name == String(tool.dropFirst(7)) }) { app.beginRename(i) }
+                }
+                else if tool.hasPrefix("edit:") {
+                    // Opens the Inspector's editor on a file with an unsaved line added.
+                    if let i = app.activeTab.items.first(where: { $0.name == String(tool.dropFirst(5)) }) {
+                        app.activeTab.setSelection([i.url])
+                        let text = (try? String(contentsOf: i.url, encoding: .utf8)) ?? ""
+                        app.textDrafts[i.url] = text + "\n## Next steps\n- Ship the new landing page\n"
+                        app.showInspector = true
+                    }
+                }
+                else if tool == "sync2" {
+                    UserDefaults.standard.set(SyncMode.twoWay.rawValue, forKey: "syncMode")
+                    app.startSync()
+                }
+                else if tool == "history" { demoHistory(app) }
                 else if tool.hasPrefix("search:"), let scope = app.activeTab.url.localFolder {
                     app.runSearch(SearchSpec(query: String(tool.dropFirst(7)), scope: scope, direct: true), in: app.activeTab)
                 }
@@ -135,6 +155,26 @@ enum DebugHooks {
                     if let i = app.right.tab.items.first(where: { $0.name == "Photos" }) { app.right.tab.setSelection([i.url]) }
                 }
             default: break
+            }
+        }
+    }
+
+    /// Renames, copies, trashes and undoes a few things in the active pane, then shows the history.
+    static func demoHistory(_ app: AppModel) {
+        let tab = app.activeTab
+        func item(_ n: String) -> FileItem? { tab.items.first { $0.name == n } }
+        if let i = item("notes.txt") { _ = app.rename(i, to: "meeting notes.txt") }
+        after(0.5) {
+            if let i = item("styles.css") { app.duplicate([i.url]) }
+            after(0.8) {
+                if let i = item("old-banner.png") { app.trash([i.url]) }
+                after(0.5) {
+                    if let i = item("draft.md") { _ = app.rename(i, to: "launch-plan.md") }
+                    after(0.5) {
+                        app.undo()
+                        after(0.8) { app.showUndoHistory = true }
+                    }
+                }
             }
         }
     }

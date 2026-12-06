@@ -27,12 +27,14 @@ enum Pref {
     static let mediaFoldersAsIcons = "mediaFoldersAsIcons"
     static let hideSingleTabBar = "hideSingleTabBar"
     static let archivesAsFolders = "archivesAsFolders"
-    static let colSize = "col.size", colKind = "col.kind", colModified = "col.modified", colCreated = "col.created", colExt = "col.ext"
+    static let colSize = "col.size", colKind = "col.kind", colModified = "col.modified", colCreated = "col.created", colExt = "col.ext", colGit = "col.git"
 
     // File operations
     static let conflictDefault = "conflictDefault"
     static let dragDefault = "dragDefault"
     static let confirmTrash = "confirmTrash"
+    static let inlineRename = "inlineRename"
+    static let gitStatus = "gitStatus"
     static let hideClutter = "hideClutter"
     static let playSounds = "playSounds"
 
@@ -67,10 +69,12 @@ enum Pref {
         mediaFoldersAsIcons: true,
         hideSingleTabBar: false,
         archivesAsFolders: true,
-        colSize: true, colKind: true, colModified: true, colCreated: false, colExt: false,
+        colSize: true, colKind: true, colModified: true, colCreated: false, colExt: false, colGit: true,
         conflictDefault: ConflictDefault.ask.rawValue,
         dragDefault: DragDefault.automatic.rawValue,
         confirmTrash: false,
+        inlineRename: true,
+        gitStatus: true,
         hideClutter: true,
         playSounds: true,
         transferConcurrency: 3,

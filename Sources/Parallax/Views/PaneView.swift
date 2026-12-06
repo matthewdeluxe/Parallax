@@ -324,6 +324,19 @@ struct StatusBar: View {
                 Text("sizing \(tab.sizing.count)…")
             }
             Spacer()
+            if let g = tab.git {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5, weight: .semibold))
+                    Text(g.branch).lineLimit(1)
+                    if g.ahead > 0 { Text("↑\(g.ahead)") }
+                    if g.behind > 0 { Text("↓\(g.behind)") }
+                    let n = g.changedCount
+                    if n > 0 { Text("· \(n) changed").foregroundStyle(.orange) }
+                }
+                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                .background(Capsule().fill(Color.primary.opacity(0.07)))
+                .help("Git repository at \(g.root.abbreviatedPath)")
+            }
             if tab.viewMode == .icons {
                 Image(systemName: "photo").font(.system(size: 9))
                 Slider(value: $tab.iconSize, in: 40...180).frame(width: 90).controlSize(.mini)

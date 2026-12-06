@@ -40,7 +40,8 @@ Requires macOS 14 Sonoma or later on a Mac with Apple silicon. (Intel Macs can [
 
 ### Files
 - Background copy and move with progress, Replace / Keep Both / Skip on conflicts, and cancel
-- Undo (⌘Z) for trash, move, rename, copy, new folder and compress
+- Rename in place: F2 (or Return in the Finder preset) turns the name into a text field, with the name selected and the extension left alone
+- Undo (⌘Z) and redo (⇧⌘Z) for trash, move, rename, copy, new folder and compress, plus an undo history (⌥⌘Z) to step back to any point
 - Batch rename with a live preview: find and replace (with regex), prefix and suffix, numbering, case
 - Inspector (⌘I): preview, image dimensions and EXIF, media duration, "where from", permissions, tags
 - Command palette (⌘K): fuzzy search across every command, favourite, recent folder, server and workspace
@@ -56,7 +57,7 @@ Requires macOS 14 Sonoma or later on a Mac with Apple silicon. (Intel Macs can [
 - Copy, move, drag and paste between your Mac and a server, or from one server to another
 - Transfer queue with speed, time left, pause, resume, cancel and retry
 - Open or edit a remote file and every save is uploaded back automatically
-- Synchronize Folders: one-way sync with a preview of every new, changed and deleted item
+- Synchronize Folders, one way or two way, with a preview of every new, changed and deleted item (see below)
 - S3 links that expire after an hour, a day or a week; SFTP key sign-in (Ed25519, RSA); host keys are checked on every connection
 
 <br clear="right">
@@ -82,6 +83,18 @@ Requires macOS 14 Sonoma or later on a Mac with Apple silicon. (Intel Macs can [
 
 <img src="docs/screenshots/duplicates.png" width="560" alt="Find Duplicates listing four sets of identical files">
 
+### Polish: git, text editing, history and two-way sync
+
+![Website repository in the left pane with a Git column showing modified, untracked and ignored files, and draft.md being renamed in place](docs/screenshots/git-and-rename.png)
+
+- **Git status column.** Inside a git repository, list view gains a Git column: **M** modified, **A** added, **?** untracked, **D** deleted, **U** conflict, with a filled badge when the change is staged. Folders get a dot when something inside them changed, ignored items are dimmed, and the status bar shows the branch, commits ahead and behind, and how many files changed. Staging or committing in a terminal updates it straight away.
+- **Edit text in the Inspector.** Text files, code, Makefiles and `.env`-style files preview as text. Click **Edit**, change it, press ⌘S. Unsaved edits are kept if you click away, and saving keeps the file's tags and permissions.
+- **Undo history (⌥⌘Z).** Every rename, move, copy, new item and trash, newest first. Undo or redo back to any point; undone steps stay listed until you do something new.
+- **Two-way sync.** Choose *Two way* in Synchronize Folders. The first time, items missing on either side are copied over and nothing is deleted. Parallax remembers what both folders looked like, so next time a file deleted on one side is deleted on the other, and a file changed on both sides is flagged as a conflict (the newer copy wins unless you flip the arrow). `.git` folders are skipped unless you ask for them.
+
+<img src="docs/screenshots/two-way-sync.png" width="560" alt="Two-way sync preview between Website and Website Backup, with arrows showing which way each file will be copied">
+<img src="docs/screenshots/undo-history.png" width="380" alt="Undo history popover with one undone rename above the current point">
+
 ### Settings
 
 <img src="docs/screenshots/settings-appearance.png" width="440" align="right" alt="Appearance settings">
@@ -100,7 +113,7 @@ Pick a starting point in Settings › Keyboard, then rebind any command. Conflic
 | Commander | Norton / Total Commander style: F5 copy, F6 move, ⇧F6 rename, F7 new folder, F8 trash, Space for folder size |
 | Finder | macOS habits: Return renames, ⌘↓ opens, ⌘⌫ trash, Space for Quick Look |
 
-A few shortcuts that work everywhere: ⌘K command palette · ⌘I inspector · ⇧⌘G go to folder · ⇧⌘. hidden files · ⌃` terminal drawer · ⌃⌘S save workspace · ⌃⌘K add server · ⇧⌘F search · ⌥⌘U disk usage · ⇧⌘L link panes.
+A few shortcuts that work everywhere: ⌘K command palette · ⌘I inspector · ⇧⌘G go to folder · ⇧⌘. hidden files · ⌃` terminal drawer · ⌃⌘S save workspace · ⌃⌘K add server · ⇧⌘F search · ⌥⌘U disk usage · ⇧⌘L link panes · ⇧⌘Z redo · ⌥⌘Z undo history.
 
 ## Build from source
 
@@ -123,6 +136,7 @@ Each runs the real app code end to end, prints PASS / FAIL lines and quits:
 | `PARALLAX_WORKSPACE_SELFTEST=1` | Saving and restoring workspaces |
 | `PARALLAX_TERMINAL_SELFTEST=1` | Terminal drawer following the pane |
 | `PARALLAX_TOOLS_SELFTEST=1` | Search, disk usage, treemap layout, duplicates, checksums, linked panes and custom commands |
+| `PARALLAX_POLISH_SELFTEST=1` | Undo and redo history, inline rename, git status (needs git), the text editor and two-way sync |
 | `PARALLAX_REMOTE_SELFTEST="sftp\|host\|port\|user\|pass\|/\|0"` | A full round trip against a server (sftp, webdav or s3) |
 
 ```bash
