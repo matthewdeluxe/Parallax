@@ -179,6 +179,9 @@ struct MainView: View {
                 .foregroundStyle(app.linkedPanes ? Color.accentColor : .primary)
                 .help(app.linkedPanes ? "Panes are linked: moving into or out of a folder in one pane does the same in the other" : "Link panes (⇧⌘L)")
             }
+            Button { app.showUndoHistory.toggle() } label: { Label("History", systemImage: "clock.arrow.circlepath") }
+                .help("Undo history (⌥⌘Z)")
+                .popover(isPresented: Binding(get: { app.showUndoHistory }, set: { app.showUndoHistory = $0 }), arrowEdge: .bottom) { UndoHistoryView() }
             TransfersButton()
             Button { app.showPalette = true } label: { Label("Command Palette", systemImage: "command") }
                 .help("Command Palette (⌘K)")

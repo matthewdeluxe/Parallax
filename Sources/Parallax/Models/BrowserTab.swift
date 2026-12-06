@@ -52,6 +52,12 @@ final class BrowserTab: Identifiable {
     /// Show each item's path from the browsed folder instead of just its name.
     var showsPaths: Bool { flatView || url.isSearch }
     @ObservationIgnored private var searchRun: SearchRun?
+    /// `git status` when this folder is inside a repository.
+    private(set) var git: GitSnapshot?
+    @ObservationIgnored private var gitWatcher: DirectoryWatcher?
+    @ObservationIgnored private var gitWatched: URL?
+    @ObservationIgnored private var gitToken = UUID()
+    @ObservationIgnored private var gitTask: Task<Void, Never>?
 
     private var back: [URL] = []
     private var fwd: [URL] = []
@@ -201,11 +207,52 @@ final class BrowserTab: Identifiable {
                     self.error = err.localizedDescription
                 }
                 self.recompute()
+                self.refreshGit()
             }
         }
     }
 
     private func urls(_ items: [FileItem]) -> Set<URL> { Set(items.map(\.url)) }
+
+    // MARK: Git
+
+    func gitMark(_ item: FileItem) -> GitMark? {
+        guard let g = git, let rel = g.relative(item.url) else { return nil }
+        return g.mark(rel, isDirectory: item.isDirectory)
+    }
+
+    /// Re-reads `git status` in the background. Also called when the repository's .git folder changes,
+    /// so staging or committing in a terminal shows up.
+    func refreshGit() {
+        guard Pref.bool(Pref.gitStatus), url.isFileURL, !isSearch else {
+            git = nil; gitWatcher = nil; gitWatched = nil
+            return
+        }
+        let target = url
+        let token = UUID()
+        gitToken = token
+        Task.detached(priority: .utility) {
+            let snap = GitStatus.snapshot(for: target)
+            await MainActor.run { [weak self] in
+                guard let self, self.gitToken == token else { return }
+                if self.git != snap { self.git = snap }
+                let dotGit = snap?.root.appendingPathComponent(".git")
+                if dotGit != self.gitWatched {
+                    self.gitWatched = dotGit
+                    self.gitWatcher = dotGit.flatMap { DirectoryWatcher(url: $0) { [weak self] in self?.scheduleGitRefresh() } }
+                }
+            }
+        }
+    }
+
+    private func scheduleGitRefresh() {
+        gitTask?.cancel()
+        gitTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            self?.refreshGit()
+        }
+    }
 
     private func loadSearch(_ spec: SearchSpec, token: UUID) {
         watcher = nil

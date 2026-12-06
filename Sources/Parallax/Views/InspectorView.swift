@@ -91,6 +91,8 @@ struct SingleInspector: View {
                         .resizable().aspectRatio(contentMode: .fit)
                         .frame(maxWidth: .infinity)
                         .frame(height: 150)
+                } else if TextFile.isEditable(item) {
+                    TextPreview(item: item)
                 } else {
                     QuickLookView(url: item.url)
                         .frame(height: 230)

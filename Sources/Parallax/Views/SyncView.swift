@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 
 struct SyncRequest: Identifiable {
     let id = UUID()
@@ -11,11 +12,16 @@ struct SyncAction: Identifiable, Hashable {
     enum Kind: String { case add, update, delete, folder }
     let id = UUID()
     let kind: Kind
-    let rel: String
+    var rel: String
     /// Path in the destination (NFC when the destination is a server).
     var destRel: String
     let size: Int64
     var include = true
+    /// Copies from source to destination (always, in one-way sync). False: the other way, or a delete in the source.
+    var toDest = true
+    /// Changed on both sides since the last sync; the newer copy wins unless you flip it.
+    var conflict = false
+    var note: String?
 
     var symbol: String {
         switch kind {
@@ -32,6 +38,14 @@ struct SyncAction: Identifiable, Hashable {
         case .delete: .red
         }
     }
+    /// Copies a changed file the other way instead (two-way sync).
+    mutating func flip(_ r: SyncRequest) {
+        toDest.toggle()
+        (rel, destRel) = (destRel, rel)
+        conflict = false
+        note = "Keeping the copy in “\((toDest ? r.source : r.destination).displayName)”"
+    }
+
     var verb: String {
         switch kind {
         case .add: "New"
@@ -42,6 +56,12 @@ struct SyncAction: Identifiable, Hashable {
     }
 }
 
+enum SyncMode: String, CaseIterable, Identifiable {
+    case oneWay, twoWay
+    var id: String { rawValue }
+    var title: String { self == .oneWay ? "One way" : "Two way" }
+}
+
 enum SyncCompare: String, CaseIterable, Identifiable {
     case sizeAndDate, sizeOnly
     var id: String { rawValue }
@@ -50,10 +70,15 @@ enum SyncCompare: String, CaseIterable, Identifiable {
 
 enum FolderSync {
     /// Works out what to change so `dest` matches `source` (one-way, like Transmit's Synchronize).
-    static func plan(_ source: URL, _ dest: URL, compare: SyncCompare, deleteExtras: Bool) async throws -> [SyncAction] {
+    /// Repository data that's almost never wanted in a sync.
+    static let versionControl: Set<String> = [".git", ".svn", ".hg"]
+    static func isVersionControl(_ rel: String) -> Bool { rel.split(separator: "/").contains { versionControl.contains(String($0)) } }
+
+    static func plan(_ source: URL, _ dest: URL, compare: SyncCompare, deleteExtras: Bool, skipVersionControl: Bool = true) async throws -> [SyncAction] {
         async let a = RemoteTransfer.contents(of: source)
         async let b = RemoteTransfer.contents(of: dest)
-        let src = try await a, dst = try await b
+        var src = try await a, dst = try await b
+        if skipVersionControl { src.removeAll { isVersionControl($0.rel) }; dst.removeAll { isVersionControl($0.rel) } }
         // Compare names in NFC so "ü" typed two ways is the same file.
         let dmap = Dictionary(dst.map { ($0.rel.nfc, $0) }, uniquingKeysWith: { x, _ in x })
         let smap = Dictionary(src.map { ($0.rel.nfc, $0) }, uniquingKeysWith: { x, _ in x })
@@ -84,33 +109,179 @@ enum FolderSync {
         return out
     }
 
+    typealias Listing = [(rel: String, isDir: Bool, size: Int64, modified: Date?)]
+
+    /// Works out what to copy each way so both folders end up with everything.
+    ///
+    /// Without a record of the last sync nothing is deleted: items missing on one side are copied over.
+    /// With one, an item that was there last time and is now gone on one side was deleted there, so it's
+    /// deleted on the other side too (unless it changed there since, in which case it's copied back).
+    /// Files changed on both sides are conflicts: the newer copy wins, and you can flip each one.
+    static func planTwoWay(_ a: URL, _ b: URL, compare: SyncCompare, skipVersionControl: Bool = true) async throws -> [SyncAction] {
+        async let la = RemoteTransfer.contents(of: a)
+        async let lb = RemoteTransfer.contents(of: b)
+        var left = try await la, right = try await lb
+        if skipVersionControl { left.removeAll { isVersionControl($0.rel) }; right.removeAll { isVersionControl($0.rel) } }
+        let base = SyncBaseline.load(a, b) ?? [:]
+        let amap = Dictionary(left.map { ($0.rel.nfc, $0) }, uniquingKeysWith: { x, _ in x })
+        let bmap = Dictionary(right.map { ($0.rel.nfc, $0) }, uniquingKeysWith: { x, _ in x })
+        func name(_ rel: String, on side: URL) -> String { side.isRemote ? rel.nfc : rel }
+        func same(_ x: Listing.Element, _ y: Listing.Element) -> Bool {
+            guard x.size == y.size else { return false }
+            guard compare == .sizeAndDate, let xm = x.modified, let ym = y.modified else { return true }
+            return abs(xm.timeIntervalSince(ym)) <= 2
+        }
+        func changed(_ e: Listing.Element, since s: SyncBaseline.Side) -> Bool {
+            if e.size != s.size { return true }
+            guard compare == .sizeAndDate, let m = e.modified, let sm = s.modified else { return false }
+            return abs(m.timeIntervalSince(sm)) > 2
+        }
+        func copy(_ e: Listing.Element, toB: Bool, kind: SyncAction.Kind? = nil, conflict: Bool = false, note: String? = nil) -> SyncAction {
+            SyncAction(kind: kind ?? (e.isDir ? .folder : .add), rel: e.rel, destRel: name(e.rel, on: toB ? b : a),
+                       size: e.isDir ? 0 : e.size, toDest: toB, conflict: conflict, note: note)
+        }
+        var out: [SyncAction] = []
+        let keys = Set(amap.keys).union(bmap.keys).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        for k in keys {
+            if Clutter.isClutter((k as NSString).lastPathComponent) { continue }
+            let ea = amap[k], eb = bmap[k], was = base[k]
+            switch (ea, eb) {
+            case let (x?, y?):
+                if x.isDir || y.isDir || same(x, y) { continue }
+                let aChanged = was.map { changed(x, since: $0.a) } ?? true
+                let bChanged = was.map { changed(y, since: $0.b) } ?? true
+                // Synced last time and untouched since (copies can carry different dates).
+                if was != nil && !aChanged && !bChanged { continue }
+                if aChanged && !bChanged {
+                    out.append(copy(x, toB: true, kind: .update))
+                } else if bChanged && !aChanged {
+                    out.append(copy(y, toB: false, kind: .update))
+                } else {
+                    let aNewer = (x.modified ?? .distantPast) >= (y.modified ?? .distantPast)
+                    out.append(copy(aNewer ? x : y, toB: aNewer, kind: .update, conflict: true,
+                                    note: was == nil ? "Different on each side" : "Changed on both sides"))
+                }
+            case let (x?, nil):
+                out.append(contentsOf: oneSided(x, onA: true, was: was))
+            case let (nil, y?):
+                out.append(contentsOf: oneSided(y, onA: false, was: was))
+            default: break
+            }
+        }
+        func oneSided(_ e: Listing.Element, onA: Bool, was: SyncBaseline.Entry?) -> [SyncAction] {
+            guard let was else { return [copy(e, toB: onA)] }
+            // It was on both sides last time, so it's been deleted on the other one.
+            if !e.isDir && changed(e, since: onA ? was.a : was.b) {
+                return [copy(e, toB: onA, note: "Deleted on the other side, but changed here since")]
+            }
+            return [SyncAction(kind: .delete, rel: e.rel, destRel: e.rel, size: e.isDir ? 0 : e.size, toDest: !onA,
+                               note: "Deleted in “\((onA ? b : a).displayName)”")]
+        }
+        // A folder that still has something to copy out of it isn't deleted: it's recreated on the other side instead.
+        var result: [SyncAction] = []
+        for act in out {
+            guard act.kind == .delete else { result.append(act); continue }
+            let fromSameSide = out.contains { $0.kind != .delete && $0.toDest != act.toDest && $0.rel.hasPrefix(act.rel + "/") }
+            if fromSameSide {
+                result.append(SyncAction(kind: .folder, rel: act.rel, destRel: name(act.rel, on: act.toDest ? a : b), size: 0, toDest: !act.toDest))
+                continue
+            }
+            // Deleting a folder takes its contents with it.
+            if result.contains(where: { $0.kind == .delete && $0.toDest == act.toDest && act.rel.hasPrefix($0.rel + "/") }) { continue }
+            result.append(act)
+        }
+        return result
+    }
+
+    /// Remembers both folders as they are now, for the next two-way sync.
+    static func recordBaseline(_ a: URL, _ b: URL) async throws {
+        async let la = RemoteTransfer.contents(of: a)
+        async let lb = RemoteTransfer.contents(of: b)
+        try SyncBaseline.save(a, b, try await la, try await lb)
+    }
+
     /// Applies the chosen actions in the transfer queue.
     static func run(_ actions: [SyncAction], from source: URL, to dest: URL, control: TransferControl, progress: TransferProgress) async throws {
         let copies = actions.filter { $0.kind == .add || $0.kind == .update }
         let weight: Int64 = source.isRemote && dest.isRemote ? 2 : 1
         progress.setTotals(bytes: copies.reduce(Int64(0)) { $0 + $1.size } * weight, files: actions.count)
-        for f in actions where f.kind == .folder {
+        // Where each action reads from and writes to.
+        func from(_ a: SyncAction) -> URL { a.toDest ? source : dest }
+        func to(_ a: SyncAction) -> URL { a.toDest ? dest : source }
+        func key(_ prefix: String, _ a: SyncAction) -> String { "\(prefix):\(a.toDest ? ">" : "<"):\(a.rel)" }
+        for f in actions.filter({ $0.kind == .folder }).sorted(by: { $0.rel.count < $1.rel.count }) {
             try await control.checkpoint()
+            if progress.isCompleted(key("folder", f)) { continue }
             progress.begin(f.rel)
-            try await RemoteTransfer.makeFolder(dest.child(f.destRel))
-            progress.finish("folder:" + f.rel)
+            try await RemoteTransfer.makeFolder(to(f).child(f.destRel))
+            progress.finish(key("folder", f))
         }
         for c in copies {
             try await control.checkpoint()
-            let key = "copy:" + c.rel
-            if progress.isCompleted(key) { progress.add(c.size * weight); progress.finish(key); continue }
+            let k = key("copy", c)
+            if progress.isCompleted(k) { progress.add(c.size * weight); progress.finish(k); continue }
             progress.begin((c.rel as NSString).lastPathComponent)
             // Parent folders of files inside new folders were created above.
-            try await RemoteTransfer.copyFile(source.child(c.rel), dest.child(c.destRel), policy: .replace, control: control, progress: progress)
-            progress.finish(key)
+            try await RemoteTransfer.copyFile(from(c).child(c.rel), to(c).child(c.destRel), policy: .replace, control: control, progress: progress)
+            progress.finish(k)
         }
         for d in actions.filter({ $0.kind == .delete }).sorted(by: { $0.rel.count > $1.rel.count }) {
             try await control.checkpoint()
+            if progress.isCompleted(key("delete", d)) { continue }
             progress.begin(d.rel)
-            try await RemoteTransfer.deleteSource(TransferSource(url: dest.child(d.destRel), isDirectory: nil))
-            progress.finish("delete:" + d.rel)
+            try await RemoteTransfer.deleteSource(TransferSource(url: to(d).child(d.destRel), isDirectory: nil))
+            progress.finish(key("delete", d))
         }
     }
+}
+
+/// What two folders looked like after their last two-way sync, so deletions can be told apart from new items.
+enum SyncBaseline {
+    struct Side: Codable { var size: Int64; var modified: Date? }
+    struct Entry: Codable { var isDir: Bool; var a: Side; var b: Side }
+    private struct File: Codable { var a: String; var b: String; var date: Date; var entries: [String: Entry] }
+
+    static var folder: URL {
+        let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Parallax/Sync", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+
+    /// One file per pair of folders, whichever way round they're given.
+    private static func location(_ a: URL, _ b: URL) -> (URL, swapped: Bool) {
+        let x = a.absoluteString, y = b.absoluteString
+        let key = x < y ? x + "\n" + y : y + "\n" + x
+        let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined().prefix(24)
+        return (folder.appendingPathComponent("\(name).json"), x > y)
+    }
+
+    static func load(_ a: URL, _ b: URL) -> [String: Entry]? {
+        let (u, swapped) = location(a, b)
+        guard let d = try? Data(contentsOf: u), let f = try? JSONDecoder().decode(File.self, from: d) else { return nil }
+        return swapped ? f.entries.mapValues { Entry(isDir: $0.isDir, a: $0.b, b: $0.a) } : f.entries
+    }
+
+    static func lastSynced(_ a: URL, _ b: URL) -> Date? {
+        let (u, _) = location(a, b)
+        guard let d = try? Data(contentsOf: u), let f = try? JSONDecoder().decode(File.self, from: d) else { return nil }
+        return f.date
+    }
+
+    static func save(_ a: URL, _ b: URL, _ left: FolderSync.Listing, _ right: FolderSync.Listing) throws {
+        let (u, swapped) = location(a, b)
+        let rmap = Dictionary(right.map { ($0.rel.nfc, $0) }, uniquingKeysWith: { x, _ in x })
+        var entries: [String: Entry] = [:]
+        for l in left {
+            guard let r = rmap[l.rel.nfc], l.isDir == r.isDir else { continue }
+            let sa = Side(size: l.isDir ? 0 : l.size, modified: l.modified), sb = Side(size: r.isDir ? 0 : r.size, modified: r.modified)
+            entries[l.rel.nfc] = Entry(isDir: l.isDir, a: swapped ? sb : sa, b: swapped ? sa : sb)
+        }
+        let (x, y) = swapped ? (b, a) : (a, b)
+        try JSONEncoder().encode(File(a: x.absoluteString, b: y.absoluteString, date: Date(), entries: entries)).write(to: u, options: .atomic)
+    }
+
+    static func forget(_ a: URL, _ b: URL) { try? FileManager.default.removeItem(at: location(a, b).0) }
 }
 
 /// Preview of a one-way sync, with every change listed and switchable before anything happens.
@@ -119,6 +290,11 @@ struct SyncSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State var request: SyncRequest
     @State private var compare: SyncCompare = .sizeAndDate
+    @AppStorage("syncMode") private var modeRaw = SyncMode.oneWay.rawValue
+    @AppStorage("syncSkipVCS") private var skipVCS = true
+    @State private var lastSynced: Date?
+    private var mode: SyncMode { SyncMode(rawValue: modeRaw) ?? .oneWay }
+    private var twoWay: Bool { mode == .twoWay }
     @State private var deleteExtras = false
     @State private var actions: [SyncAction] = []
     @State private var scanning = true
@@ -135,21 +311,26 @@ struct SyncSheet: View {
             footer
         }
         .frame(width: 640, height: 560)
-        .task(id: "\(request.source)|\(request.destination)|\(compare.rawValue)|\(deleteExtras)") { await scan() }
+        .task(id: "\(request.source)|\(request.destination)|\(compare.rawValue)|\(deleteExtras)|\(modeRaw)|\(skipVCS)") { await scan() }
     }
 
     private var header: some View {
         HStack(spacing: 14) {
-            endpoint(request.source, label: "From")
-            Button {
-                request = SyncRequest(source: request.destination, destination: request.source)
-            } label: {
-                Image(systemName: "arrow.left.arrow.right").font(.system(size: 14, weight: .semibold))
+            endpoint(request.source, label: twoWay ? "Between" : "From")
+            if twoWay {
+                Image(systemName: "arrow.left.arrow.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(.tint)
+                    .frame(width: 30)
+            } else {
+                Button {
+                    request = SyncRequest(source: request.destination, destination: request.source)
+                } label: {
+                    Image(systemName: "arrow.right").font(.system(size: 14, weight: .semibold))
+                }
+                .buttonStyle(.bordered)
+                .clipShape(Circle())
+                .help("Swap direction")
             }
-            .buttonStyle(.bordered)
-            .clipShape(Circle())
-            .help("Swap direction")
-            endpoint(request.destination, label: "To")
+            endpoint(request.destination, label: twoWay ? "And" : "To")
         }
         .padding(18)
     }
@@ -170,13 +351,34 @@ struct SyncSheet: View {
     }
 
     private var options: some View {
-        HStack(spacing: 18) {
-            Picker("Compare by", selection: $compare) {
-                ForEach(SyncCompare.allCases) { Text($0.title).tag($0) }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 18) {
+                Picker("Sync", selection: $modeRaw) {
+                    ForEach(SyncMode.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                .pickerStyle(.segmented).fixedSize()
+                Picker("Compare by", selection: $compare) {
+                    ForEach(SyncCompare.allCases) { Text($0.title).tag($0) }
+                }
+                .fixedSize()
+                Toggle("Skip .git folders", isOn: $skipVCS)
+                    .help("Leave out version-control data (.git, .svn, .hg), which belongs to each copy of a repository")
+                if !twoWay {
+                    Toggle("Delete items not in “\(request.source.displayName)”", isOn: $deleteExtras)
+                }
+                Spacer()
             }
-            .fixedSize()
-            Toggle("Delete items not in “\(request.source.displayName)”", isOn: $deleteExtras)
-            Spacer()
+            if twoWay {
+                HStack(spacing: 4) {
+                    Image(systemName: lastSynced == nil ? "info.circle" : "clock")
+                    if let lastSynced {
+                        Text("Last synced \(lastSynced.formatted(.relative(presentation: .named))). Items deleted on one side since then are deleted on the other.")
+                    } else {
+                        Text("First two-way sync of these folders: nothing will be deleted. Parallax remembers the result so deletions sync next time.")
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .controlSize(.small)
         .padding(.horizontal, 18)
@@ -201,7 +403,8 @@ struct SyncSheet: View {
             VStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 40)).foregroundStyle(.green)
                 Text("Already in sync").font(.headline)
-                Text("“\(request.destination.displayName)” has everything in “\(request.source.displayName)”.")
+                Text(twoWay ? "“\(request.source.displayName)” and “\(request.destination.displayName)” have the same files."
+                            : "“\(request.destination.displayName)” has everything in “\(request.source.displayName)”.")
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -210,18 +413,32 @@ struct SyncSheet: View {
                 ForEach($actions) { $a in
                     HStack(spacing: 10) {
                         Toggle("", isOn: $a.include).labelsHidden()
-                        Image(systemName: a.symbol).foregroundStyle(a.color)
+                        Image(systemName: a.conflict ? "exclamationmark.triangle.fill" : a.symbol).foregroundStyle(a.conflict ? .orange : a.color)
                         VStack(alignment: .leading, spacing: 1) {
                             Text((a.rel as NSString).lastPathComponent).lineLimit(1)
                             let parent = (a.rel as NSString).deletingLastPathComponent
-                            if !parent.isEmpty { Text(parent).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                            let detail = [parent.isEmpty ? nil : parent, a.note].compactMap { $0 }.joined(separator: " · ")
+                            if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(a.conflict ? .orange : .secondary).lineLimit(1) }
                         }
                         Spacer()
-                        Text(a.verb).font(.caption).foregroundStyle(a.color)
-                        if a.size > 0 {
-                            Text(Fmt.size(a.size)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                .frame(width: 70, alignment: .trailing)
+                        if twoWay {
+                            let target = a.toDest ? request.destination : request.source
+                            if a.kind == .update {
+                                // Changed files can go either way; flip to keep the other copy.
+                                Button { a.flip(request) } label: {
+                                    Image(systemName: a.toDest ? "arrow.right" : "arrow.left")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Copy \(a.toDest ? "to “\(request.destination.displayName)”" : "to “\(request.source.displayName)”"). Click to copy the other way instead.")
+                            } else {
+                                Image(systemName: a.kind == .delete ? "trash" : (a.toDest ? "arrow.right" : "arrow.left"))
+                                    .foregroundStyle(.secondary)
+                                    .help(a.kind == .delete ? "Delete in “\(target.displayName)”" : "Copy to “\(target.displayName)”")
+                            }
                         }
+                        Text(a.verb).font(.caption).foregroundStyle(a.color).frame(minWidth: 64, alignment: .trailing)
+                        Text(a.size > 0 ? Fmt.size(a.size) : "").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .frame(width: 70, alignment: .trailing)
                     }
                 }
             }
@@ -263,7 +480,17 @@ struct SyncSheet: View {
         scanning = true
         error = nil
         do {
-            actions = try await FolderSync.plan(request.source, request.destination, compare: compare, deleteExtras: deleteExtras)
+            if twoWay {
+                lastSynced = SyncBaseline.lastSynced(request.source, request.destination)
+                actions = try await FolderSync.planTwoWay(request.source, request.destination, compare: compare, skipVersionControl: skipVCS)
+                // Already matching: remember that, so later deletions are recognised.
+                if actions.isEmpty {
+                    try? await FolderSync.recordBaseline(request.source, request.destination)
+                    lastSynced = Date()
+                }
+            } else {
+                actions = try await FolderSync.plan(request.source, request.destination, compare: compare, deleteExtras: deleteExtras, skipVersionControl: skipVCS)
+            }
         } catch {
             self.error = error.localizedDescription
             actions = []
@@ -280,10 +507,13 @@ struct SyncSheet: View {
         }
         list.sort { $0.rel.count < $1.rel.count }
         let src = request.source, dst = request.destination
-        TransferQueue.shared.add("Synchronizing \(src.displayName) → \(dst.displayName)", symbol: "arrow.triangle.2.circlepath") { control, progress in
-            try await FolderSync.run(list, from: src, to: dst, control: control, progress: progress)
+        let both = twoWay
+        let final = list
+        TransferQueue.shared.add("Synchronizing \(src.displayName) \(both ? "⇄" : "→") \(dst.displayName)", symbol: "arrow.triangle.2.circlepath") { control, progress in
+            try await FolderSync.run(final, from: src, to: dst, control: control, progress: progress)
+            if both { try await FolderSync.recordBaseline(src, dst) }
         } onComplete: { [weak app] ok in
-            app?.reloadTabs(showing: [dst])
+            app?.reloadTabs(showing: both ? [src, dst] : [dst])
             if ok { app?.playSound("Glass"); app?.showToast("“\(dst.displayName)” is in sync", symbol: "checkmark.circle.fill") }
         }
         TransferQueue.shared.showPanel = true

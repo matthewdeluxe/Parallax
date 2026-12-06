@@ -314,6 +314,8 @@ struct PanesSettings: View {
     @AppStorage(Pref.colModified) private var colModified = true
     @AppStorage(Pref.colCreated) private var colCreated = false
     @AppStorage(Pref.colExt) private var colExt = false
+    @AppStorage(Pref.colGit) private var colGit = true
+    @AppStorage(Pref.gitStatus) private var gitStatus = true
 
     var body: some View {
         Form {
@@ -342,6 +344,7 @@ struct PanesSettings: View {
                     Toggle("Date Modified", isOn: $colModified)
                     Toggle("Date Created", isOn: $colCreated)
                     Toggle("Extension", isOn: $colExt)
+                    Toggle("Git status (in repositories)", isOn: $colGit)
                 }
                 .toggleStyle(.checkbox)
                 Caption("Right-click a column header to change the columns in one pane only.")
@@ -357,6 +360,7 @@ struct OperationsSettings: View {
     @AppStorage(Pref.conflictDefault) private var conflict = ConflictDefault.ask.rawValue
     @AppStorage(Pref.dragDefault) private var drag = DragDefault.automatic.rawValue
     @AppStorage(Pref.confirmTrash) private var confirmTrash = false
+    @AppStorage(Pref.inlineRename) private var inlineRename = true
     @AppStorage(Pref.playSounds) private var playSounds = true
 
     var body: some View {
@@ -368,6 +372,10 @@ struct OperationsSettings: View {
             Section("Dragging files") {
                 OptionPicker<DragDefault>(title: "Dropping files", raw: $drag, style: .radio)
                 Caption("Hold ⌥ while dropping to copy, or ⌘ to move, whatever this is set to.")
+            }
+            Section("Renaming") {
+                Toggle("Rename in place, in the list or icon view", isOn: $inlineRename)
+                Caption("Return saves the new name and Escape cancels. Turn this off to rename in a separate window instead.")
             }
             Section("Deleting") {
                 Toggle("Ask before moving items to the Trash", isOn: $confirmTrash)

@@ -18,16 +18,22 @@ struct FileTableView: View {
     @AppStorage(Pref.colModified) private var colModified = true
     @AppStorage(Pref.colCreated) private var colCreated = false
     @AppStorage(Pref.colExt) private var colExt = false
+    @AppStorage(Pref.colGit) private var colGit = true
 
     private var density: RowDensity { RowDensity(rawValue: densityRaw) ?? .regular }
     private var dateStyle: DateStyle { DateStyle(rawValue: dateStyleRaw) ?? .relative }
     private func vis(_ on: Bool) -> Visibility { on ? .visible : .hidden }
-    private var columnKey: String { "\(colSize)\(colKind)\(colModified)\(colCreated)\(colExt)" }
+    private var columnKey: String { "\(colSize)\(colKind)\(colModified)\(colCreated)\(colExt)\(colGit && tab.git != nil)" }
 
     var body: some View {
         Table(of: FileItem.self, selection: $tab.selection, sortOrder: Binding(get: { tab.sortOrder }, set: { tab.setSort($0) }), columnCustomization: $columns) {
             TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
-                NameCell(item: item, flat: tab.showsPaths, sizing: tab.sizing.contains(item.url), density: density)
+                if app.renaming == item.url {
+                    InlineRenameField(item: item, fontSize: density.fontSize).padding(.leading, density.iconSize + 6)
+                } else {
+                    NameCell(item: item, flat: tab.showsPaths, sizing: tab.sizing.contains(item.url), density: density,
+                             ignored: tab.gitMark(item)?.state == .ignored)
+                }
             }
             .width(min: 140, ideal: 210)
             .customizationID("name")
@@ -76,6 +82,13 @@ struct FileTableView: View {
             .width(min: 40, ideal: 60, max: 90)
             .customizationID("ext")
             .defaultVisibility(vis(colExt))
+
+            TableColumn("Git") { item in
+                if let m = tab.gitMark(item) { GitBadge(mark: m) }
+            }
+            .width(min: 26, ideal: 30, max: 40)
+            .customizationID("git")
+            .defaultVisibility(vis(colGit && tab.git != nil))
         } rows: {
             ForEach(tab.visible) { item in
                 TableRow(item)
@@ -86,8 +99,18 @@ struct FileTableView: View {
         .font(.system(size: density.fontSize))
         // Column defaults only apply to a fresh layout, so rebuild the table when they (or row density) change.
         .id(columnKey + densityRaw)
-        .onChange(of: columnKey) { _, _ in columns = TableColumnCustomization() }
+        .onChange(of: columnKey) { _, _ in
+            columns = TableColumnCustomization()
+            // The Git column comes and goes with the repository, so set it outright.
+            columns[visibility: "git"] = vis(colGit && tab.git != nil)
+        }
+        .onAppear { columns[visibility: "git"] = vis(colGit && tab.git != nil) }
         .focused(focus, equals: side)
+        .onChange(of: app.refocusToken) { _, _ in
+            guard app.activeSide == side else { return }
+            focus.wrappedValue = nil
+            DispatchQueue.main.async { focus.wrappedValue = side }
+        }
         .contextMenu(forSelectionType: URL.self) { urls in
             FileContextMenu(urls: Array(urls), tab: tab)
         } primaryAction: { urls in
@@ -113,6 +136,8 @@ struct NameCell: View {
     let flat: Bool
     let sizing: Bool
     var density: RowDensity = .regular
+    /// Ignored by git: drawn dimmer.
+    var ignored = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -139,7 +164,7 @@ struct NameCell: View {
             }
         }
         .padding(.vertical, density.padding)
-        .opacity(item.isHidden ? 0.5 : 1)
+        .opacity(item.isHidden || ignored ? 0.5 : 1)
     }
 }
 
@@ -158,7 +183,7 @@ struct FileGridView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: size + 34, maximum: size + 60), spacing: 6)], spacing: 8) {
                 ForEach(tab.visible) { item in
-                    GridCell(item: item, size: size, selected: tab.selection.contains(item.url))
+                    GridCell(item: item, size: size, selected: tab.selection.contains(item.url), editing: app.renaming == item.url)
                         .onTapGesture(count: 2) { app.open([item.url], in: tab) }
                         .simultaneousGesture(TapGesture().onEnded { select(item) })
                         .onDrag { NSItemProvider(object: item.url as NSURL) }
@@ -180,6 +205,11 @@ struct FileGridView: View {
         .focusable()
         .focusEffectDisabled()
         .focused(focus, equals: side)
+        .onChange(of: app.refocusToken) { _, _ in
+            guard app.activeSide == side else { return }
+            focus.wrappedValue = nil
+            DispatchQueue.main.async { focus.wrappedValue = side }
+        }
         .contextMenu { FileContextMenu(urls: [], tab: tab) }
         .dropDestination(for: URL.self) { urls, _ in app.handleDrop(urls, into: tab.url) } isTargeted: { dropTargeted = $0 }
         .overlay {
@@ -234,6 +264,7 @@ struct GridCell: View {
     let item: FileItem
     let size: CGFloat
     let selected: Bool
+    var editing = false
     @State private var hover = false
 
     var body: some View {
@@ -244,6 +275,9 @@ struct GridCell: View {
                     RoundedRectangle(cornerRadius: 9)
                         .fill(selected ? Color.primary.opacity(0.12) : (hover ? Color.primary.opacity(0.05) : .clear))
                 )
+            if editing {
+                InlineRenameField(item: item, fontSize: 11.5, centered: true)
+            } else {
             HStack(spacing: 3) {
                 if let t = item.tags.first {
                     Circle().fill(FinderTag.color(for: t)).frame(width: 7, height: 7)
@@ -258,6 +292,7 @@ struct GridCell: View {
             .padding(.vertical, 1.5)
             .background(RoundedRectangle(cornerRadius: 4).fill(selected ? Color.accentColor : .clear))
             .foregroundStyle(selected ? Color.white : Color.primary)
+            }
         }
         .frame(width: size + 34)
         .opacity(item.isHidden ? 0.5 : 1)
@@ -360,7 +395,7 @@ struct FileContextMenu: View {
             }
             Divider()
             if let s = single {
-                Button("Rename…") { app.renameTarget = s }
+                Button("Rename") { app.beginRename(s) }
             }
             Button("Batch Rename…") { tab.setSelection(Set(urls)); app.showBatchRename = true }
             if !remote { Menu("Tags") {
