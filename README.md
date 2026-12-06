@@ -24,9 +24,18 @@ Parallax puts two folders side by side, each with its own tabs, so moving and co
 
 1. Download `Parallax.zip` from the [latest release](https://github.com/matthewdeluxe/Parallax/releases/latest) and unzip it.
 2. Drag **Parallax.app** into **Applications**.
-3. The app isn't notarized yet, so the first time, **right-click it and choose Open**, then **Open** again. (On macOS 15 and later, if that isn't offered, open it once, then go to System Settings › Privacy & Security and click **Open Anyway**.)
+3. Open it. Parallax is signed, but with the project's own certificate rather than an Apple Developer ID, so macOS warns the first time:
+   - **macOS 14:** right-click the app, choose **Open**, then click **Open** again.
+   - **macOS 15 and later:** open it once and dismiss the warning, then go to **System Settings › Privacy & Security**, scroll down and click **Open Anyway**.
+   - Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Parallax.app`
 
-Requires macOS 14 Sonoma or later on a Mac with Apple silicon. (Intel Macs can [build from source](#build-from-source).)
+You only do this once. Parallax then keeps itself up to date (see [Updates](#updates)), and because every release is signed with the same certificate, macOS remembers the folders and Full Disk Access you've allowed it.
+
+Requires macOS 14 Sonoma or later on a Mac with Apple silicon.
+
+### Updates
+
+Parallax checks GitHub for a new release once a day and offers to install it. Turn on **Download and install updates in the background** in Settings › General to have updates install when you quit, or choose **Parallax › Check for Updates…** at any time. Each update is checked against Parallax's signing key before it's installed, so a tampered download is refused.
 
 ## Features
 
@@ -99,7 +108,7 @@ Requires macOS 14 Sonoma or later on a Mac with Apple silicon. (Intel Macs can [
 
 <img src="docs/screenshots/settings-appearance.png" width="440" align="right" alt="Appearance settings">
 
-Nine tabs: General, Appearance (theme, accent colour, row size, date style), Panes & Lists, File Operations, Connections, Workspaces, Commands, Keyboard and Advanced. Export, import or reset all settings from Advanced.
+Nine tabs: General (including updates), Appearance (theme, accent colour, row size, date style), Panes & Lists, File Operations, Connections, Workspaces, Commands, Keyboard and Advanced. Export, import or reset all settings from Advanced.
 
 <br clear="right">
 
@@ -124,7 +133,16 @@ cd Parallax
 open build/Parallax.app
 ```
 
-Works with Xcode or just the Command Line Tools (Swift 6). With Command Line Tools only, the script builds against the macOS 26 SDK.
+Works with Xcode or just the Command Line Tools (Swift 6). With Command Line Tools only, the script builds against the macOS 26 SDK. A build made without the release certificate is signed ad hoc and doesn't install updates itself.
+
+### Tests
+
+```bash
+scripts/test.sh       # unit tests (Swift Testing)
+scripts/selftest.sh   # end-to-end self-tests in the real app
+```
+
+Every push and pull request runs both on GitHub Actions and builds the app.
 
 ### Developer self-tests
 
@@ -143,8 +161,31 @@ Each runs the real app code end to end, prints PASS / FAIL lines and quits:
 PARALLAX_ZIP_SELFTEST=1 .build/debug/Parallax
 ```
 
+### Making a release
+
+One-time setup, on the Mac you release from:
+
+```bash
+scripts/release-setup.sh
+```
+
+This makes the update signing key and the code-signing certificate and keeps them in `~/Library/Application Support/Parallax Release`. **Back that folder up somewhere safe.** Without the key, no installed copy will accept another update; without the certificate, the next version loses the folder permissions people have granted.
+
+For each release, raise `VERSION` and `BUILD` in `build.sh`, then:
+
+```bash
+scripts/release.sh --publish
+```
+
+It builds and signs the app, zips it, signs the zip for Sparkle, writes `appcast.xml`, and creates the GitHub release with both files attached. Without `--publish` it stops before uploading and prints the command.
+
+## License
+
+Parallax is released under the [MIT License](LICENSE). The open-source projects it uses are listed in [Acknowledgements.md](Acknowledgements.md), which also ships inside the app (Help › Acknowledgements).
+
 ## Acknowledgements
 
 - [Citadel](https://github.com/orlandos-nl/Citadel) for SFTP (a patched copy lives in `Vendor/Citadel`; see `PATCHES.md`)
 - [SwiftNIO SSH](https://github.com/apple/swift-nio-ssh) (via [a fork](https://github.com/Wellz26/swift-nio-ssh) that Citadel uses), [SwiftNIO](https://github.com/apple/swift-nio) and [Swift Crypto](https://github.com/apple/swift-crypto)
 - [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) for the terminal drawer
+- [Sparkle](https://sparkle-project.org) for updates

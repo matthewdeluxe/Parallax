@@ -15,6 +15,8 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", "1.11.0"..<"1.12.0"),
         // swift-collections 1.3+ needs the macOS 27 standard library; this toolchain builds against the 26 SDK.
         .package(url: "https://github.com/apple/swift-collections.git", "1.1.0"..<"1.3.0"),
+        // Signed automatic updates.
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.6.0"),
     ],
     targets: [
         .executableTarget(
@@ -25,8 +27,15 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
+                .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/Parallax"
-        )
+        ),
+        // Unit tests (Swift Testing). Run with scripts/test.sh, which handles Command Line Tools-only setups.
+        .testTarget(
+            name: "ParallaxTests",
+            dependencies: ["Parallax"],
+            path: "Tests/ParallaxTests"
+        ),
     ]
 )

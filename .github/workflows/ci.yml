@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and build
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: .build
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: spm-${{ runner.os }}-
+      - name: Toolchain
+        run: swift --version
+      - name: Unit tests
+        run: scripts/test.sh
+      - name: Self-tests
+        timeout-minutes: 10
+        run: scripts/selftest.sh
+      - name: App
+        run: ADHOC=1 ./build.sh
+      - name: Package
+        run: ditto -c -k --keepParent build/Parallax.app Parallax.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Parallax
+          path: Parallax.zip
+          retention-days: 14
+
