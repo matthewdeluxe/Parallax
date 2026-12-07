@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Pref.register()
         Pref.value(Pref.appearance, AppearanceMode.system).apply()
         DebugHooks.run()
+        MainActor.assumeIsolated { Updates.shared.start() }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -37,7 +38,10 @@ struct ParallaxApp: App {
         }
         .defaultSize(width: 1380, height: 820)
         .windowToolbarStyle(.unified)
-        .commands { AppCommands(app: app) }
+        .commands {
+            AppCommands(app: app)
+            UpdateAndHelpCommands()
+        }
 
         Settings {
             SettingsView()
@@ -184,6 +188,25 @@ struct AppCommands: Commands {
             item(.terminal)
             Button("Add Current Folder to Favorites") { app.addFavorite(app.activeTab.url) }.keyboardShortcut("b", modifiers: [.command, .control])
             Button("Reveal in Finder") { app.revealInFinder() }.keyboardShortcut("r", modifiers: [.command, .shift, .option])
+        }
+    }
+}
+
+/// Check for Updates, and the Help menu.
+struct UpdateAndHelpCommands: Commands {
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            CheckForUpdatesButton()
+        }
+        CommandGroup(replacing: .help) {
+            Button("Parallax on GitHub") { NSWorkspace.shared.open(URL(string: "https://github.com/matthewdeluxe/Parallax")!) }
+            Button("Release Notes") { NSWorkspace.shared.open(URL(string: "https://github.com/matthewdeluxe/Parallax/releases")!) }
+            Button("Report a Problem…") { NSWorkspace.shared.open(URL(string: "https://github.com/matthewdeluxe/Parallax/issues/new")!) }
+            Divider()
+            Button("Acknowledgements") {
+                if let u = Bundle.main.url(forResource: "Acknowledgements", withExtension: "md") { NSWorkspace.shared.open(u) }
+            }
+            .disabled(Bundle.main.url(forResource: "Acknowledgements", withExtension: "md") == nil)
         }
     }
 }

@@ -135,6 +135,7 @@ struct GeneralSettings: View {
                 OptionPicker<FolderOpenMode>(title: "Open folders", raw: $folderOpen)
                 Caption("Opening several folders at once always gives each its own tab.")
             }
+            UpdateSettingsSection()
             Section("Sidebar") {
                 LabeledContent("Recent folders") {
                     Button("Clear \(app.recents.count) Recent") { app.recents = []; UserDefaults.standard.removeObject(forKey: "recents") }
