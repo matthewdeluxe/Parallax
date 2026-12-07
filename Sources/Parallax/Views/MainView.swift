@@ -12,9 +12,10 @@ struct MainView: View {
     }
     @FocusState private var focus: Pane.Side?
 
-    var body: some View {
+    // Split up so older Swift compilers can type-check it in reasonable time.
+    private var shell: some View {
         @Bindable var app = app
-        NavigationSplitView {
+        return NavigationSplitView {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 190, ideal: 232, max: 340)
         } detail: {
@@ -35,34 +36,12 @@ struct MainView: View {
         .sheet(isPresented: $app.showSaveWorkspace) { SaveWorkspaceSheet() }
         .modifier(ServerSheets())
         .modifier(ToolSheets())
-        .alert("Replace existing items?", isPresented: Binding(get: { app.conflict != nil }, set: { if !$0 { app.conflict = nil } }), presenting: app.conflict) { c in
-            Button("Keep Both") { c.resolve(.keepBoth) }
-            Button("Replace", role: .destructive) { c.resolve(.replace) }
-            Button("Skip") { c.resolve(.skip) }
-            Button("Cancel", role: .cancel) {}
-        } message: { c in
-            Text(c.message + " Replaced items go to the Trash.")
-        }
-        .confirmationDialog(
-            "Delete permanently?",
-            isPresented: Binding(get: { app.deletePrompt != nil }, set: { if !$0 { app.deletePrompt = nil } }),
-            presenting: app.deletePrompt
-        ) { p in
-            Button("Delete \(p.urls.count) Item\(p.urls.count == 1 ? "" : "s")", role: .destructive) { app.deleteImmediately(p.urls) }
-        } message: { p in
-            let place = p.urls.contains(where: \.isInArchive) ? "from the archive"
-                : p.urls.contains(where: \.isRemote) ? "from the server" : "immediately"
-            Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be deleted \(place). This can’t be undone.")
-        }
-        .confirmationDialog(
-            "Move to Trash?",
-            isPresented: Binding(get: { app.trashPrompt != nil }, set: { if !$0 { app.trashPrompt = nil } }),
-            presenting: app.trashPrompt
-        ) { p in
-            Button("Move \(p.urls.count) Item\(p.urls.count == 1 ? "" : "s") to Trash") { app.trash(p.urls) }
-        } message: { p in
-            Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be moved to the Trash. You can undo this with ⌘Z.")
-        }
+    }
+
+    var body: some View {
+        @Bindable var app = app
+        shell
+        .modifier(MainDialogs())
         .quickLookPreview($app.quickLookURL, in: app.quickLookItems)
         .onChange(of: app.quickLookURL) { _, u in
             if let u, app.activeTab.visible.contains(where: { $0.url == u }), app.activeTab.selection.count <= 1 {
@@ -296,5 +275,42 @@ struct KeycapButtonStyle: ButtonStyle {
             )
             .onHover { hover = $0 }
             .animation(.easeOut(duration: 0.12), value: hover)
+    }
+}
+
+/// The main window's confirmation alerts.
+private struct MainDialogs: ViewModifier {
+    @Environment(AppModel.self) private var app
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Replace existing items?", isPresented: Binding(get: { app.conflict != nil }, set: { if !$0 { app.conflict = nil } }), presenting: app.conflict) { c in
+                Button("Keep Both") { c.resolve(.keepBoth) }
+                Button("Replace", role: .destructive) { c.resolve(.replace) }
+                Button("Skip") { c.resolve(.skip) }
+                Button("Cancel", role: .cancel) {}
+            } message: { c in
+                Text(c.message + " Replaced items go to the Trash.")
+            }
+            .confirmationDialog(
+                "Delete permanently?",
+                isPresented: Binding(get: { app.deletePrompt != nil }, set: { if !$0 { app.deletePrompt = nil } }),
+                presenting: app.deletePrompt
+            ) { p in
+                Button("Delete \(p.urls.count) Item\(p.urls.count == 1 ? "" : "s")", role: .destructive) { app.deleteImmediately(p.urls) }
+            } message: { p in
+                let place = p.urls.contains(where: \.isInArchive) ? "from the archive"
+                    : p.urls.contains(where: \.isRemote) ? "from the server" : "immediately"
+                Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be deleted \(place). This can’t be undone.")
+            }
+            .confirmationDialog(
+                "Move to Trash?",
+                isPresented: Binding(get: { app.trashPrompt != nil }, set: { if !$0 { app.trashPrompt = nil } }),
+                presenting: app.trashPrompt
+            ) { p in
+                Button("Move \(p.urls.count) Item\(p.urls.count == 1 ? "" : "s") to Trash") { app.trash(p.urls) }
+            } message: { p in
+                Text("\(p.urls.prefix(3).map(\.lastPathComponent).joined(separator: ", "))\(p.urls.count > 3 ? "…" : "") will be moved to the Trash. You can undo this with ⌘Z.")
+            }
     }
 }
