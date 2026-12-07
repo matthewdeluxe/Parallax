@@ -33,6 +33,31 @@ final class HTTPTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendable
         return (data, http)
     }
 
+    enum Body: Sendable { case none, data(Data), file(URL) }
+
+    /// Sends a request and returns whatever the server answered, without judging the status code.
+    /// Upload progress is reported when `progress` is given.
+    func perform(_ req: URLRequest, body: Body = .none, control: TransferControl? = nil,
+                 progress: ByteProgress? = nil) async throws -> (Data, HTTPURLResponse) {
+        if let control { try await control.checkpoint() }
+        let work: @Sendable () async throws -> (Data, URLResponse) = {
+            let tracker = progress.map { UploadTracker(progress: $0) }
+            switch body {
+            case .none: return try await self.session.data(for: req, delegate: tracker)
+            case .data(let d): return try await self.session.upload(for: req, from: d, delegate: tracker)
+            case .file(let u): return try await self.session.upload(for: req, fromFile: u, delegate: tracker)
+            }
+        }
+        let box = ResultBox()
+        if let control {
+            try await cancellable(control) { box.value = try await work() }
+        } else {
+            box.value = try await work()
+        }
+        guard let (data, resp) = box.value, let http = resp as? HTTPURLResponse else { throw RemoteError.message("No HTTP response") }
+        return (data, http)
+    }
+
     func download(_ req: URLRequest, to local: URL, control: TransferControl, progress: @escaping ByteProgress) async throws {
         try await cancellable(control) {
             let (bytes, resp) = try await self.session.bytes(for: req)
@@ -98,6 +123,10 @@ final class HTTPTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendable
             completionHandler(.performDefaultHandling, nil)
         }
     }
+}
+
+private final class ResultBox: @unchecked Sendable {
+    var value: (Data, URLResponse)?
 }
 
 private final class UploadTracker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {

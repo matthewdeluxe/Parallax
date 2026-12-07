@@ -4,29 +4,36 @@ import SwiftUI
 
 /// The protocols Parallax can browse.
 enum RemoteKind: String, Codable, CaseIterable, Identifiable, Sendable {
-    case sftp, webdav, s3
+    case sftp, webdav, s3, dropbox, onedrive
     var id: String { rawValue }
     var title: String {
         switch self {
         case .sftp: "SFTP"
         case .webdav: "WebDAV"
         case .s3: "Amazon S3"
+        case .dropbox: "Dropbox"
+        case .onedrive: "OneDrive"
         }
     }
+    /// Short name for the protocol picker.
+    var shortTitle: String { self == .s3 ? "S3" : title }
     var symbol: String {
         switch self {
         case .sftp: "terminal"
         case .webdav: "globe"
         case .s3: "shippingbox"
+        case .dropbox: "tray.full"
+        case .onedrive: "cloud"
         }
     }
     var defaultPort: Int {
         switch self {
         case .sftp: 22
-        case .webdav: 443
-        case .s3: 443
+        default: 443
         }
     }
+    /// Signs in through the service's web page instead of a user name and password.
+    var isCloud: Bool { self == .dropbox || self == .onedrive }
     var userLabel: String { self == .s3 ? "Access Key ID" : "User" }
     var passwordLabel: String { self == .s3 ? "Secret Key" : "Password" }
 }
@@ -48,7 +55,11 @@ struct RemoteServer: Codable, Identifiable, Hashable, Sendable {
     /// SFTP: optional private key file used instead of a password.
     var keyPath: String = ""
 
-    var displayName: String { name.isEmpty ? (host.isEmpty ? "Untitled Server" : host) : name }
+    var displayName: String {
+        if !name.isEmpty { return name }
+        if kind.isCloud { return kind.title }
+        return host.isEmpty ? "Untitled Server" : host
+    }
 
     /// The URL of a folder or file on this server.
     func url(_ path: String) -> URL { RemoteURL.make(id, path) }
@@ -59,6 +70,11 @@ struct RemoteServer: Codable, Identifiable, Hashable, Sendable {
     func publicAddress(_ path: String) -> String {
         let scheme: String
         switch kind {
+        case .dropbox:
+            // Opens the folder on dropbox.com.
+            return "https://www.dropbox.com/home" + (path == "/" ? "" : path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path)
+        case .onedrive:
+            return "OneDrive" + (user.isEmpty ? "" : " (\(user))") + ":" + path
         case .sftp: scheme = "sftp"
         case .webdav: scheme = useTLS ? "https" : "http"
         case .s3:

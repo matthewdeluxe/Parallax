@@ -135,6 +135,8 @@ struct AppCommands: Commands {
                 }
                 if !ServerStore.shared.servers.isEmpty { Divider() }
                 Button("Add Server…") { app.addServer() }
+                Button("Connect Dropbox…") { app.addServer(.dropbox) }
+                Button("Connect OneDrive…") { app.addServer(.onedrive) }
             }
             Button("Add Server…") { app.addServer() }.keyboardShortcut("k", modifiers: [.command, .control])
             Button("Show Transfers") { TransferQueue.shared.showPanel = true }

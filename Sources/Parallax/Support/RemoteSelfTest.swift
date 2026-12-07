@@ -42,6 +42,17 @@ enum RemoteSelfTest {
     }
 
     private static func run(_ s: RemoteServer, password: String, base: String) async {
+        var s = s, password = password
+        // Cloud: "signin" as the secret runs the browser sign-in against the fake server first.
+        if s.kind.isCloud && password == "signin" {
+            do {
+                let tokens = try await CloudAuth.signIn(s)
+                let email = try await s.kind == .dropbox ? DropboxFileSystem.account(s, tokens: tokens) : OneDriveFileSystem.account(s, tokens: tokens)
+                password = tokens.refresh
+                s.user = email
+                check(!email.isEmpty, "Sign in through the browser redirect (\(email))")
+            } catch { check(false, "Sign in: \(error.localizedDescription)"); return }
+        }
         let fm = FileManager.default
         ServerStore.shared.save(s, password: password)
         defer { ServerStore.shared.remove(s.id) }

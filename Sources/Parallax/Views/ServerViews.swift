@@ -13,6 +13,7 @@ struct ServerEditor: View {
     @State private var password = ""
     @State private var testing = false
     @State private var testResult: (ok: Bool, text: String)?
+    @State private var signInTask: Task<Void, Never>?
 
     init(server: RemoteServer, isNew: Bool, onSave: @escaping (RemoteServer) -> Void = { _ in }) {
         _server = State(initialValue: server)
@@ -26,7 +27,7 @@ struct ServerEditor: View {
             HStack(spacing: 12) {
                 ServerBadge(kind: server.kind, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isNew ? "New Server" : server.displayName).font(.title3.weight(.semibold))
+                    Text(isNew ? (server.kind.isCloud ? "Connect \(server.kind.title)" : "New Server") : server.displayName).font(.title3.weight(.semibold))
                     Text(subtitle).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -35,15 +36,95 @@ struct ServerEditor: View {
 
             Form {
                 Picker("Protocol", selection: $server.kind) {
-                    ForEach(RemoteKind.allCases) { k in Text(k.title).tag(k) }
+                    ForEach(RemoteKind.allCases) { k in Text(k.shortTitle).tag(k) }
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: server.kind) { old, new in
                     if server.port == old.defaultPort || server.port == 0 { server.port = new.defaultPort }
                     if new == .sftp { server.useTLS = true }
+                    if old.isCloud || new.isCloud {
+                        // A cloud sign-in and a server password aren't interchangeable.
+                        signInTask?.cancel()
+                        password = ""
+                        server.user = ""
+                        server.host = ""
+                        server.initialPath = "/"
+                    }
                     testResult = nil
                 }
 
+                if server.kind.isCloud { cloudFields } else { serverFields }
+
+                if let r = testResult {
+                    Label(r.text, systemImage: r.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(r.ok ? .green : .orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+
+            HStack {
+                Button {
+                    test()
+                } label: {
+                    HStack(spacing: 6) {
+                        if testing { ProgressView().controlSize(.small) }
+                        Text("Test Connection")
+                    }
+                }
+                .disabled(testing || !canSave)
+                Spacer()
+                Button("Cancel") { signInTask?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                Button(isNew ? (server.kind.isCloud ? "Add" : "Add Server") : "Save") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSave)
+            }
+            .padding(20)
+        }
+        .frame(width: 560)
+        .onDisappear { signInTask?.cancel() }
+    }
+
+    private var canSave: Bool {
+        server.kind.isCloud ? !password.isEmpty && signInTask == nil : !(server.host.isEmpty && server.kind != .s3)
+    }
+
+    @ViewBuilder private var cloudFields: some View {
+        TextField("Name", text: $server.name, prompt: Text(server.kind.title))
+        LabeledContent("Account") {
+            HStack(spacing: 8) {
+                if signInTask != nil {
+                    ProgressView().controlSize(.small)
+                    Text("Finish signing in in your browser…").foregroundStyle(.secondary)
+                } else if password.isEmpty {
+                    Text("Not signed in").foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(server.user.isEmpty ? "Signed in" : server.user).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer()
+                if signInTask != nil {
+                    Button("Cancel") { signInTask?.cancel() }
+                } else {
+                    Button(password.isEmpty ? "Sign In…" : "Sign In Again…") { signIn() }
+                        .disabled(!CloudApps.isConfigured(server.kind))
+                }
+            }
+        }
+        TextField("Open folder", text: $server.initialPath, prompt: Text("/"))
+        if !CloudApps.isConfigured(server.kind) {
+            Text("This copy of Parallax doesn’t have a \(server.kind.title) app ID yet, so it can’t sign in. See docs/cloud-apps.md in the project.")
+                .font(.callout).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text("Sign In opens \(server.kind == .dropbox ? "dropbox.com" : "Microsoft’s sign-in page") in your browser. Parallax never sees your password; it keeps a sign-in token in your Keychain.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var serverFields: some View {
                 TextField("Name", text: $server.name, prompt: Text(server.host.isEmpty ? "My Server" : server.host))
                 TextField(server.kind == .s3 ? "Endpoint" : "Server", text: $server.host,
                           prompt: Text(hostPrompt))
@@ -74,35 +155,6 @@ struct ServerEditor: View {
                 }
                 TextField(server.kind == .s3 ? "Open bucket" : "Open folder", text: $server.initialPath,
                           prompt: Text(server.kind == .s3 ? "/my-bucket" : "/"))
-
-                if let r = testResult {
-                    Label(r.text, systemImage: r.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(r.ok ? .green : .orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-
-            HStack {
-                Button {
-                    test()
-                } label: {
-                    HStack(spacing: 6) {
-                        if testing { ProgressView().controlSize(.small) }
-                        Text("Test Connection")
-                    }
-                }
-                .disabled(testing || server.host.isEmpty && server.kind != .s3)
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(isNew ? "Add Server" : "Save") { save() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(server.host.isEmpty && server.kind != .s3)
-            }
-            .padding(20)
-        }
-        .frame(width: 520)
     }
 
     private var subtitle: String {
@@ -110,6 +162,8 @@ struct ServerEditor: View {
         case .sftp: "Secure file transfer over SSH"
         case .webdav: "Web folders, Nextcloud, ownCloud, NAS boxes"
         case .s3: "Amazon S3, Cloudflare R2, MinIO, Backblaze B2, Wasabi"
+        case .dropbox: "Your Dropbox, without the Dropbox app"
+        case .onedrive: "OneDrive for home, work or school"
         }
     }
 
@@ -118,6 +172,7 @@ struct ServerEditor: View {
         case .sftp: "example.com"
         case .webdav: "dav.example.com"
         case .s3: "Leave empty for AWS, or e.g. <account>.r2.cloudflarestorage.com"
+        default: ""
         }
     }
 
@@ -138,6 +193,26 @@ struct ServerEditor: View {
         return s
     }
 
+    private func signIn() {
+        testResult = nil
+        let s = normalized()
+        signInTask = Task {
+            defer { signInTask = nil }
+            do {
+                let tokens = try await CloudAuth.signIn(s)
+                let email = try await s.kind == .dropbox
+                    ? DropboxFileSystem.account(s, tokens: tokens)
+                    : OneDriveFileSystem.account(s, tokens: tokens)
+                password = tokens.refresh
+                server.user = email
+                testResult = (true, "Signed in\(email.isEmpty ? "" : " as \(email)").")
+            } catch is CancellationError {
+            } catch {
+                testResult = (false, error.localizedDescription)
+            }
+        }
+    }
+
     private func test() {
         testing = true
         testResult = nil
@@ -145,7 +220,7 @@ struct ServerEditor: View {
         Task {
             do {
                 try await RemoteManager.test(s, secret: secret)
-                testResult = (true, "Connected to \(s.kind == .s3 && s.host.isEmpty ? "Amazon S3" : s.host).")
+                testResult = (true, "Connected to \(s.kind.isCloud ? s.kind.title : s.kind == .s3 && s.host.isEmpty ? "Amazon S3" : s.host).")
             } catch {
                 testResult = (false, error.localizedDescription)
             }
@@ -172,6 +247,8 @@ struct ServerBadge: View {
         case .sftp: [Color(red: 0.20, green: 0.55, blue: 0.95), Color(red: 0.10, green: 0.35, blue: 0.80)]
         case .webdav: [Color(red: 0.20, green: 0.75, blue: 0.55), Color(red: 0.05, green: 0.55, blue: 0.45)]
         case .s3: [Color(red: 0.98, green: 0.62, blue: 0.20), Color(red: 0.90, green: 0.40, blue: 0.10)]
+        case .dropbox: [Color(red: 0.10, green: 0.45, blue: 1.00), Color(red: 0.00, green: 0.30, blue: 0.85)]
+        case .onedrive: [Color(red: 0.35, green: 0.70, blue: 1.00), Color(red: 0.05, green: 0.47, blue: 0.85)]
         }
     }
 
@@ -208,7 +285,7 @@ struct ConnectionsSettings: View {
                         Image(systemName: "network").font(.title).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("No servers yet").font(.headline)
-                            Text("Add an SFTP, WebDAV or S3 server to browse it in a pane like any folder.")
+                            Text("Add an SFTP, WebDAV or S3 server, or your Dropbox or OneDrive, to browse it in a pane like any folder.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }
@@ -236,7 +313,7 @@ struct ConnectionsSettings: View {
             } header: {
                 Text("Servers")
             } footer: {
-                Caption("Passwords and secret keys are kept in your login Keychain.")
+                Caption("Passwords, secret keys and Dropbox and OneDrive sign-ins are kept in your login Keychain.")
             }
 
             Section("Transfers") {
