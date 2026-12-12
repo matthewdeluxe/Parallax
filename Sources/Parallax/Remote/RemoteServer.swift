@@ -150,10 +150,13 @@ final class ServerStore {
 
     func server(_ id: UUID?) -> RemoteServer? { id.flatMap { id in servers.first { $0.id == id } } }
 
-    func save(_ s: RemoteServer, password: String?) {
+    /// Saves the server, and its secret when one is given. Returns false if the Keychain wouldn't store the secret.
+    @discardableResult
+    func save(_ s: RemoteServer, password: String?) -> Bool {
         if let i = servers.firstIndex(where: { $0.id == s.id }) { servers[i] = s } else { servers.append(s) }
         persist()
-        if let password { Keychain.set(password, for: s.id) }
+        if let password { return Keychain.set(password, for: s.id) }
+        return true
     }
 
     func remove(_ id: UUID) {
@@ -208,14 +211,26 @@ enum Keychain {
          kSecAttrAccount as String: id.uuidString]
     }
 
-    static func set(_ secret: String, for id: UUID) {
+    /// Saves (or, for an empty secret, removes) a server's secret. Updates in place, so a failed write never leaves
+    /// the old secret deleted. Returns false, with the reason logged, if the Keychain refused.
+    @discardableResult
+    static func set(_ secret: String, for id: UUID) -> Bool {
         let q = query(id)
-        SecItemDelete(q as CFDictionary)
-        guard !secret.isEmpty else { return }
-        var add = q
-        add[kSecValueData as String] = Data(secret.utf8)
-        add[kSecAttrLabel as String] = "Parallax: \(ServerDirectory.server(id)?.displayName ?? "server")"
-        SecItemAdd(add as CFDictionary, nil)
+        guard !secret.isEmpty else {
+            let status = SecItemDelete(q as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let fields: [String: Any] = [kSecValueData as String: Data(secret.utf8),
+                                     kSecAttrLabel as String: "Parallax: \(ServerDirectory.server(id)?.displayName ?? "server")"]
+        var status = SecItemUpdate(q as CFDictionary, fields as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(q.merging(fields) { $1 } as CFDictionary, nil)
+        }
+        if status != errSecSuccess {
+            NSLog("Parallax: Keychain refused to save the secret for %@ (%d: %@)", id.uuidString, status,
+                  (SecCopyErrorMessageString(status, nil) as String?) ?? "unknown")
+        }
+        return status == errSecSuccess
     }
 
     static func get(_ id: UUID) -> String? {

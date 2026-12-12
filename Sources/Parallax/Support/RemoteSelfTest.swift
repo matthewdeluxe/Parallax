@@ -158,6 +158,24 @@ enum RemoteSelfTest {
                 }
                 let content = try? String(contentsOf: check2, encoding: .utf8)
                 check(content == "edited in place\n", "Edit in place uploads saved changes (\(content ?? "nil"))")
+
+                // Someone else changes the file on the server; the next save must not overwrite it.
+                let theirs = work.appendingPathComponent("theirs.txt")
+                try? Data("changed on the server meanwhile\n".utf8).write(to: theirs)
+                _ = try? await RemoteManager.shared.run(sid) {
+                    try await $0.upload(theirs, to: fileURL.remotePath, control: TransferControl(), progress: { _ in })
+                }
+                try? await Task.sleep(for: .milliseconds(1200))
+                try? Data("my second edit\n".utf8).write(to: local)
+                try? await Task.sleep(for: .seconds(4))
+                let after = (try? await RemoteManager.shared.run(sid) { try await $0.list(fileURL.parentURL.remotePath) })?.map(\.name) ?? []
+                let kept = work.appendingPathComponent("edit-check-2.txt")
+                _ = try? await RemoteManager.shared.run(sid) {
+                    try await $0.download(fileURL.remotePath, to: kept, control: TransferControl(), progress: { _ in })
+                }
+                let original = try? String(contentsOf: kept, encoding: .utf8)
+                check(after.contains("notes ü (my edits).txt") && original == "changed on the server meanwhile\n",
+                      "Edit in place keeps a server-side change and saves edits as a copy (\(after.sorted()))")
             } else {
                 let why = TransferQueue.shared.jobs.compactMap { j -> String? in if case .failed(let w) = j.state { return w } else { return nil } }.first
                 check(false, "Edit in place: couldn't fetch working copy (\(why ?? "no error"))")

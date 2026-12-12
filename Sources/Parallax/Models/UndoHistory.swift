@@ -23,8 +23,11 @@ struct UndoEntry: Identifiable {
         case .moved(let m): m.map(\.to.lastPathComponent)
         case .created(let c): c.map(\.lastPathComponent)
         case .trashed(let t): t.map(\.original.lastPathComponent)
+        case .batch(let b): b.last.map { UndoEntry(record: $0).names } ?? []
         }
     }
+
+    private init(record: UndoRecord) { self.init(record, title: "") }
 
     static func describe(_ r: UndoRecord) -> String {
         func n(_ c: Int) -> String { "\(c) item\(c == 1 ? "" : "s")" }
@@ -40,6 +43,8 @@ struct UndoEntry: Identifiable {
             return c.count == 1 ? "Create “\(c[0].lastPathComponent)”" : "Create \(n(c.count))"
         case .trashed(let t):
             return t.count == 1 ? "Trash “\(t[0].original.lastPathComponent)”" : "Trash \(n(t.count))"
+        case .batch(let b):
+            return b.last.map(describe) ?? ""
         }
     }
 
@@ -52,6 +57,7 @@ struct UndoEntry: Identifiable {
         case .moved: return "arrow.right.doc.on.clipboard"
         case .created: return "plus.square.on.square"
         case .trashed: return "trash"
+        case .batch(let b): return b.last.map { symbol($0, title: title) } ?? "doc.on.doc"
         }
     }
 }
@@ -154,6 +160,15 @@ extension AppModel {
                 if (try? fm.moveItem(at: i.trash, to: i.original)) != nil { done.append((from: i.trash, to: i.original)) } else { failed.append(i.original.lastPathComponent) }
             }
             return (done.isEmpty ? nil : .moved(done), failed)
+        case .batch(let steps):
+            // Newest step first; the result lists what was done in order, so reversing it again replays it backwards.
+            var results: [UndoRecord] = []
+            for step in steps.reversed() {
+                let (r, f) = reverse(step)
+                failed += f
+                if let r { results.append(r) }
+            }
+            return (results.isEmpty ? nil : .batch(results), failed)
         }
     }
 }
