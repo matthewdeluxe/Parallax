@@ -33,9 +33,16 @@ jobs:
         run: ADHOC=1 ./build.sh
       - name: Package
         run: ditto -c -k --keepParent build/Parallax.app Parallax.zip
+      - name: Disk image
+        run: scripts/make_dmg.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Parallax
           path: Parallax.zip
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Parallax-dmg
+          path: build/Parallax.dmg
           retention-days: 14
 
