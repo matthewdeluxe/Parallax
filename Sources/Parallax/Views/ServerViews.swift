@@ -14,6 +14,8 @@ struct ServerEditor: View {
     @State private var testing = false
     @State private var testResult: (ok: Bool, text: String)?
     @State private var signInTask: Task<Void, Never>?
+    /// A cloud sign-in happened in this editor, so its token is newer than the one in the Keychain.
+    @State private var signedIn = false
 
     init(server: RemoteServer, isNew: Bool, onSave: @escaping (RemoteServer) -> Void = { _ in }) {
         _server = State(initialValue: server)
@@ -204,6 +206,7 @@ struct ServerEditor: View {
                     ? DropboxFileSystem.account(s, tokens: tokens)
                     : OneDriveFileSystem.account(s, tokens: tokens)
                 password = tokens.refresh
+                signedIn = true
                 server.user = email
                 testResult = (true, "Signed in\(email.isEmpty ? "" : " as \(email)").")
             } catch is CancellationError {
@@ -230,7 +233,8 @@ struct ServerEditor: View {
 
     private func save() {
         let s = normalized()
-        ServerStore.shared.save(s, password: password)
+        // A cloud token is only written after a fresh sign-in: the saved one may have been renewed while this was open.
+        ServerStore.shared.save(s, password: s.kind.isCloud && !signedIn && !isNew ? nil : password)
         Task { await RemoteManager.shared.disconnect(s.id) }
         onSave(s)
         dismiss()

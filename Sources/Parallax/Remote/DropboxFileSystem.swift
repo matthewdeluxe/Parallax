@@ -141,11 +141,13 @@ final class DropboxFileSystem: RemoteFileSystem, @unchecked Sendable {
         // 150 MB, so the first chunk is never the last.)
         let handle = try FileHandle(forReadingFrom: local)
         defer { try? handle.close() }
-        var offset: Int64 = 0
+        var offset: Int64 = 0, attempts = 0
         var sessionID = ""
         while offset < size {
             try await control.checkpoint()
+            try handle.seek(toOffset: UInt64(offset))
             let chunk = try handle.read(upToCount: Self.chunkSize) ?? Data()
+            guard !chunk.isEmpty else { throw RemoteError.message("“\(local.lastPathComponent)” got shorter while it was uploading.") }
             let last = offset + Int64(chunk.count) >= size
             let endpoint: String, args: [String: Any]
             if sessionID.isEmpty {
@@ -157,18 +159,53 @@ final class DropboxFileSystem: RemoteFileSystem, @unchecked Sendable {
                 endpoint = "files/upload_session/append_v2"
                 args = ["cursor": ["session_id": sessionID, "offset": offset], "close": false]
             }
-            let (data, resp) = try await session.send({ token in
-                var r = self.contentRequest(endpoint, args: args, token: token)
-                r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-                return r
-            }, body: .data(chunk), control: control, progress: progress)
-            try check(resp, data, path)
+            let result: (Data, HTTPURLResponse)
+            do {
+                result = try await session.send({ token in
+                    var r = self.contentRequest(endpoint, args: args, token: token)
+                    r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                    return r
+                }, body: .data(chunk), control: control)
+            } catch let e where OneDriveFileSystem.isTransient(e) && attempts < 5 {
+                attempts += 1
+                try await Task.sleep(for: .seconds(CloudSession.retryDelay(nil, attempt: attempts)))
+                continue
+            }
+            let (data, resp) = result
+            if !(200..<300).contains(resp.statusCode) {
+                // A chunk whose answer was lost may have arrived: Dropbox says where to carry on.
+                if !sessionID.isEmpty, let correct = Self.correctOffset(data), attempts < 5 {
+                    attempts += 1
+                    if correct > offset { progress(correct - offset) }
+                    offset = correct
+                    continue
+                }
+                if resp.statusCode >= 500 && attempts < 5 {
+                    attempts += 1
+                    try await Task.sleep(for: .seconds(CloudSession.retryDelay(nil, attempt: attempts)))
+                    continue
+                }
+                throw Self.error(resp.statusCode, data, path)
+            }
             if sessionID.isEmpty {
                 guard let id = CloudJSON.object(data)["session_id"] as? String else { throw RemoteError.message("Dropbox didn’t start the upload.") }
                 sessionID = id
             }
             offset += Int64(chunk.count)
+            progress(Int64(chunk.count))
+            attempts = 0
         }
+    }
+
+    /// The `correct_offset` from an `incorrect_offset` error, wherever Dropbox nests it.
+    static func correctOffset(_ data: Data) -> Int64? {
+        func find(_ v: Any?) -> Int64? {
+            guard let d = v as? [String: Any] else { return nil }
+            if d[".tag"] as? String == "incorrect_offset", let n = d["correct_offset"] as? NSNumber { return n.int64Value }
+            for value in d.values { if let n = find(value) { return n } }
+            return nil
+        }
+        return find(CloudJSON.object(data)["error"])
     }
 
     // MARK: Management

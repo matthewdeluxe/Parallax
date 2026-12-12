@@ -394,3 +394,29 @@ final class TempDir {
         #expect(s.publicAddress("/Photos/2026") == "https://www.dropbox.com/home/Photos/2026")
     }
 }
+
+// MARK: - Cloud upload recovery
+
+@Suite struct CloudRecoveryTests {
+    @Test func oneDriveResumesFromNextExpectedRange() {
+        #expect(OneDriveFileSystem.firstExpected(["26214400-"]) == 26_214_400)
+        #expect(OneDriveFileSystem.firstExpected(["12-55", "77-"]) == 12)
+        #expect(OneDriveFileSystem.firstExpected([]) == nil)
+        #expect(OneDriveFileSystem.isRetryable(503) && OneDriveFileSystem.isRetryable(416) && !OneDriveFileSystem.isRetryable(409))
+        #expect(OneDriveFileSystem.isTransient(URLError(.timedOut)) && !OneDriveFileSystem.isTransient(URLError(.cancelled)))
+    }
+
+    @Test func dropboxCorrectOffsetIsFoundWhereverItIsNested() {
+        let append = Data(#"{"error_summary":"incorrect_offset/","error":{".tag":"incorrect_offset","correct_offset":8388608}}"#.utf8)
+        let finish = Data(#"{"error":{".tag":"lookup_failed","lookup_failed":{".tag":"incorrect_offset","correct_offset":42}}}"#.utf8)
+        #expect(DropboxFileSystem.correctOffset(append) == 8_388_608)
+        #expect(DropboxFileSystem.correctOffset(finish) == 42)
+        #expect(DropboxFileSystem.correctOffset(Data(#"{"error":{".tag":"not_found"}}"#.utf8)) == nil)
+    }
+
+    @Test func retryDelayFollowsRetryAfter() {
+        #expect(CloudSession.retryDelay("7", attempt: 1) == 7)
+        #expect(CloudSession.retryDelay(nil, attempt: 3) == 6)
+        #expect(CloudSession.retryDelay("600", attempt: 1) == 30)
+    }
+}

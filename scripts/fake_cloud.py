@@ -5,7 +5,10 @@
 
 Files live in <folder>/dropbox and <folder>/onedrive. Any refresh token is accepted; access tokens expire after
 a few seconds so the app has to refresh them, listings come back in small pages, and every 25th Dropbox call is
-rate-limited, so those code paths get exercised too. Only what Parallax uses is implemented.
+rate-limited, so those code paths get exercised too. The first append of each Dropbox upload session and the second
+chunk of each OneDrive upload session are stored but answered with a server error, as if the reply was lost, so
+the app has to find out where to resume. GET /stats reports how many token refreshes there were. Only what
+Parallax uses is implemented.
 """
 import json, os, shutil, sys, tempfile, threading, time, uuid, urllib.parse
 from datetime import datetime, timezone
@@ -19,7 +22,8 @@ lock = threading.Lock()
 tokens = {}      # access token -> expiry
 sessions = {}    # upload session id -> (provider, temp path, target, mtime)
 downloads = {}   # pre-authorised download id -> file path
-calls = {"dropbox": 0}
+calls = {"dropbox": 0, "refresh": 0}
+flaked = set()   # upload sessions that have already had their one lost reply
 
 for p in ("dropbox", "onedrive"):
     os.makedirs(os.path.join(ROOT, p), exist_ok=True)
@@ -73,6 +77,9 @@ class Handler(BaseHTTPRequestHandler):
     def token(self, form):
         if form.get("grant_type") == "refresh_token" and form.get("refresh_token"):
             refresh = form["refresh_token"]
+            with lock:
+                calls["refresh"] += 1
+            time.sleep(0.3)  # long enough for parallel requests to pile up behind one refresh
         elif form.get("grant_type") == "authorization_code" and form.get("code") == "test-code":
             refresh = "test-refresh"
         else:
@@ -115,6 +122,9 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/oauth2/token", "/token"):
                 form = dict(urllib.parse.parse_qsl(self.body().decode()))
                 return self.token(form)
+            if path == "/stats":
+                with lock:
+                    return self.send(200, dict(calls))
             if path.startswith("/dl/"):
                 return self.download_link(path[4:])
             if path.startswith("/up/"):
@@ -187,9 +197,15 @@ class Handler(BaseHTTPRequestHandler):
             c = args["cursor"]
             tmp = sessions[c["session_id"]]
             if os.path.getsize(tmp) != c["offset"]:
-                return self.send(409, {"error_summary": "incorrect_offset/"})
+                wrong = {".tag": "incorrect_offset", "correct_offset": os.path.getsize(tmp)}
+                if endpoint.endswith("finish"):
+                    wrong = {".tag": "lookup_failed", "lookup_failed": wrong}
+                return self.send(409, {"error_summary": "incorrect_offset/", "error": wrong})
             with open(tmp, "ab") as h:
                 h.write(raw)
+            if endpoint.endswith("append_v2") and c["session_id"] not in flaked:
+                flaked.add(c["session_id"])
+                return self.send(500, {"error_summary": "internal_error/"})
             if endpoint.endswith("finish"):
                 with open(tmp, "rb") as h:
                     data = h.read()
@@ -331,12 +347,17 @@ class Handler(BaseHTTPRequestHandler):
                 os.remove(s[0])
             return self.send(204)
         tmp, target, mtime = sessions[sid]
+        if method == "GET":
+            return self.send(200, {"nextExpectedRanges": ["%d-" % os.path.getsize(tmp)]})
         start, end_total = self.headers["Content-Range"][6:].split("-")
         end, total = end_total.split("/")
         if int(start) != os.path.getsize(tmp) or int(end) - int(start) + 1 != len(raw):
             return self.send(416, {"error": {"code": "invalidRange", "message": "bad range"}})
         with open(tmp, "ab") as h:
             h.write(raw)
+        if int(start) > 0 and int(end) + 1 < int(total) and sid not in flaked:
+            flaked.add(sid)
+            return self.send(503, {"error": {"code": "serviceNotAvailable", "message": "try again"}}, headers={"Retry-After": "1"})
         if int(end) + 1 < int(total):
             return self.send(202, {"nextExpectedRanges": ["%d-" % (int(end) + 1)]})
         os.replace(tmp, target)

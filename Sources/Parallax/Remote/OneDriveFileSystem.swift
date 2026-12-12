@@ -135,17 +135,38 @@ final class OneDriveFileSystem: RemoteFileSystem, @unchecked Sendable {
         }
         let handle = try FileHandle(forReadingFrom: local)
         defer { try? handle.close() }
-        var offset: Int64 = 0
+        var offset: Int64 = 0, attempts = 0
         do {
             while offset < size {
+                try await control.checkpoint()
+                try handle.seek(toOffset: UInt64(offset))
                 let chunk = try handle.read(upToCount: Self.chunkSize) ?? Data()
-                guard !chunk.isEmpty else { break }
+                guard !chunk.isEmpty else { throw RemoteError.message("“\(local.lastPathComponent)” got shorter while it was uploading.") }
                 var r = URLRequest(url: target)
                 r.httpMethod = "PUT"
                 r.setValue("bytes \(offset)-\(offset + Int64(chunk.count) - 1)/\(size)", forHTTPHeaderField: "Content-Range")
-                let (data, resp) = try await session.http.perform(r, body: .data(chunk), control: control, progress: progress)
-                guard (200..<300).contains(resp.statusCode) else { throw Self.error(resp.statusCode, data, path) }
-                offset += Int64(chunk.count)
+                var wait: Double
+                do {
+                    let (data, resp) = try await session.http.perform(r, body: .data(chunk), control: control)
+                    if (200..<300).contains(resp.statusCode) {
+                        offset += Int64(chunk.count)
+                        progress(Int64(chunk.count))
+                        attempts = 0
+                        continue
+                    }
+                    // 416: OneDrive has a different idea of how much arrived; ask it below.
+                    guard Self.isRetryable(resp.statusCode), attempts < 5 else { throw Self.error(resp.statusCode, data, path) }
+                    wait = CloudSession.retryDelay(resp.value(forHTTPHeaderField: "Retry-After"), attempt: attempts + 1)
+                } catch let e where Self.isTransient(e) && attempts < 5 {
+                    wait = CloudSession.retryDelay(nil, attempt: attempts + 1)
+                }
+                attempts += 1
+                try await Task.sleep(for: .seconds(wait))
+                // Resume where OneDrive says it is: a chunk whose answer was lost may still have arrived.
+                if let next = try? await nextExpected(target) {
+                    if next > offset { progress(next - offset) }
+                    offset = next
+                }
             }
         } catch {
             // Let OneDrive discard the half-finished upload.
@@ -154,6 +175,26 @@ final class OneDriveFileSystem: RemoteFileSystem, @unchecked Sendable {
             _ = try? await session.http.perform(r)
             throw error
         }
+    }
+
+    static func isRetryable(_ code: Int) -> Bool { code == 416 || code == 429 || code >= 500 }
+
+    /// Network failures worth retrying (not cancellation, not bad input).
+    static func isTransient(_ error: Error) -> Bool {
+        guard let e = error as? URLError else { return false }
+        return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .notConnectedToInternet,
+                .dnsLookupFailed, .cannotFindHost, .secureConnectionFailed].contains(e.code)
+    }
+
+    /// The first byte the upload session still needs, from its `nextExpectedRanges` (e.g. "26214400-").
+    private func nextExpected(_ target: URL) async throws -> Int64? {
+        let (data, resp) = try await session.http.perform(URLRequest(url: target))
+        guard (200..<300).contains(resp.statusCode) else { return nil }
+        return Self.firstExpected(CloudJSON.object(data)["nextExpectedRanges"] as? [String] ?? [])
+    }
+
+    static func firstExpected(_ ranges: [String]) -> Int64? {
+        ranges.first.flatMap { $0.split(separator: "-", omittingEmptySubsequences: false).first }.flatMap { Int64($0) }
     }
 
     // MARK: Management

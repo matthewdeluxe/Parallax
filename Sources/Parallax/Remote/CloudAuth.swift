@@ -105,7 +105,7 @@ enum CloudAuth {
             throw RemoteError.message("\(s.kind.title) sign-in isn’t set up in this copy of Parallax.")
         }
         let verifier = randomString(), state = randomString(bytes: 16)
-        let receiver = try LoopbackReceiver(port: CloudApps.redirectPort)
+        let receiver = try LoopbackReceiver(port: CloudApps.redirectPort, state: state)
         defer { receiver.stop() }
         try await receiver.start()
         let page = authorizeURL(s, challenge: challenge(for: verifier), state: state)
@@ -186,16 +186,35 @@ actor CloudSession {
         self.tokens = tokens
     }
 
+    /// The refresh in flight, shared by every request that needs a new token at the same time.
+    private var refreshing: Task<CloudTokens, Error>?
+
     func accessToken() async throws -> String {
         if tokens.expires.timeIntervalSinceNow > 60, !tokens.access.isEmpty { return tokens.access }
-        try await renew()
-        return tokens.access
+        return try await renew().access
     }
 
-    private func renew() async throws {
-        let new = try await CloudAuth.refresh(server, refreshToken: tokens.refresh)
+    /// One refresh at a time: callers that arrive while one is running wait for it instead of starting another.
+    private func renew() async throws -> CloudTokens {
+        if let running = refreshing { return try await running.value }
+        let server = self.server, refreshToken = tokens.refresh
+        let task = Task { try await CloudAuth.refresh(server, refreshToken: refreshToken) }
+        refreshing = task
+        defer { refreshing = nil }
+        let new = try await task.value
         if new.refresh != tokens.refresh, ServerDirectory.server(server.id) != nil { Keychain.set(new.refresh, for: server.id) }
         tokens = new
+        return new
+    }
+
+    /// A request was refused with `used`. Forget that token, unless another request has already replaced it.
+    private func refused(_ used: String) {
+        if tokens.access == used { tokens.expires = .distantPast }
+    }
+
+    /// Seconds to wait before retrying a rate-limited request: the server's Retry-After (in seconds), or a backoff.
+    static func retryDelay(_ header: String?, attempt: Int) -> Double {
+        min(header.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) } ?? Double(attempt * 2), 30)
     }
 
     /// Sends a request built by `make` with a valid token, handling expiry and rate limits.
@@ -203,17 +222,16 @@ actor CloudSession {
               control: TransferControl? = nil, progress: ByteProgress? = nil) async throws -> (Data, HTTPURLResponse) {
         var renewed = false, attempts = 0
         while true {
-            let req = make(try await accessToken())
-            let (data, resp) = try await http.perform(req, body: body, control: control, progress: progress)
+            let token = try await accessToken()
+            let (data, resp) = try await http.perform(make(token), body: body, control: control, progress: progress)
             attempts += 1
             switch resp.statusCode {
             case 401 where !renewed:
                 renewed = true
-                tokens.expires = .distantPast
+                refused(token)
                 continue
             case 429 where attempts < 5, 503 where attempts < 5:
-                let wait = Double(resp.value(forHTTPHeaderField: "Retry-After") ?? "") ?? Double(attempts * 2)
-                try await Task.sleep(for: .seconds(min(wait, 30)))
+                try await Task.sleep(for: .seconds(Self.retryDelay(resp.value(forHTTPHeaderField: "Retry-After"), attempt: attempts)))
                 continue
             default:
                 return (data, resp)
@@ -226,14 +244,15 @@ actor CloudSession {
         var renewed = false, attempts = 0
         while true {
             attempts += 1
+            let token = try await accessToken()
             do {
-                try await http.download(make(try await accessToken()), to: local, control: control, progress: progress)
+                try await http.download(make(token), to: local, control: control, progress: progress)
                 return
             } catch RemoteError.http(401, _) where !renewed {
                 renewed = true
-                tokens.expires = .distantPast
+                refused(token)
             } catch RemoteError.http(let code, _) where (code == 429 || code == 503) && attempts < 5 {
-                try await Task.sleep(for: .seconds(attempts * 2))
+                try await Task.sleep(for: .seconds(Self.retryDelay(nil, attempt: attempts)))
             }
         }
     }
@@ -250,8 +269,11 @@ final class LoopbackReceiver: @unchecked Sendable {
     private var continuation: CheckedContinuation<[String: String], Error>?
     private var result: Result<[String: String], Error>?
     private let lock = NSLock()
+    /// The `state` the redirect must carry. Nil accepts any (unused outside tests).
+    let expectedState: String?
 
-    init(port: UInt16) throws {
+    init(port: UInt16, state: String? = nil) throws {
+        expectedState = state
         let params = NWParameters.tcp
         params.requiredInterfaceType = .loopback
         params.allowLocalEndpointReuse = true
@@ -322,18 +344,25 @@ final class LoopbackReceiver: @unchecked Sendable {
             let head = String(decoding: data ?? Data(), as: UTF8.self)
             let target = head.split(separator: "\r\n").first?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
             let comps = URLComponents(string: "http://localhost" + target)
-            let isCallback = comps?.path == "/oauth"
-            let body = isCallback ? Self.page : "Not found"
+            var q: [String: String] = [:]
+            for item in comps?.queryItems ?? [] { q[item.name] = item.value ?? "" }
+            // Only the redirect carrying this sign-in's state counts; anything else (a stray page, a reload) is ignored.
+            let isCallback = comps?.path == "/oauth" && self.expectedState.map { q["state"] == $0 } ?? true
+            let failed = q["error"] != nil
+            let body = isCallback ? (failed ? Self.failedPage : Self.page) : "Not found"
             let response = "HTTP/1.1 \(isCallback ? "200 OK" : "404 Not Found")\r\nContent-Type: text/html; charset=utf-8\r\n"
                 + "Content-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
             c.send(content: Data(response.utf8), completion: .contentProcessed { _ in c.cancel() })
-            if isCallback {
-                var q: [String: String] = [:]
-                for item in comps?.queryItems ?? [] { q[item.name] = item.value ?? "" }
-                self.finish(.success(q))
-            }
+            if isCallback { self.finish(.success(q)) }
         }
     }
+
+    private static let failedPage = """
+    <!doctype html><html><head><meta charset="utf-8"><title>Parallax</title>
+    <style>body{font:16px -apple-system,sans-serif;display:grid;place-items:center;height:90vh;color:#333}
+    @media(prefers-color-scheme:dark){body{background:#1e1e1e;color:#ddd}}</style></head>
+    <body><div><h2>You’re not signed in</h2><p>Close this tab and go back to Parallax to try again.</p></div></body></html>
+    """
 
     private static let page = """
     <!doctype html><html><head><meta charset="utf-8"><title>Parallax</title>

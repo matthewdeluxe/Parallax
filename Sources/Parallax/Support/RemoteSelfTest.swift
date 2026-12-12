@@ -41,6 +41,37 @@ enum RemoteSelfTest {
         while job.state.isActive && Date().timeIntervalSince(start) < timeout { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
+    /// Several requests at once with no valid token must share one refresh. Fake server only: it counts refreshes.
+    private static func checkSingleRefresh(_ s: RemoteServer, refreshToken: String) async {
+        let base = URL(string: "\(s.useTLS ? "https" : "http")://\(s.host):\(s.port)/stats")!
+        func refreshes() async -> Int {
+            guard let r = try? await URLSession.shared.data(from: base) else { return -1 }
+            return CloudJSON.object(r.0)["refresh"] as? Int ?? -1
+        }
+        let before = await refreshes()
+        let session = CloudSession(server: s, refreshToken: refreshToken)
+        let api = CloudEndpoints(s).api, dropbox = s.kind == .dropbox
+        let codes = await withTaskGroup(of: Int.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    let r = try? await session.send { token in
+                        var r = URLRequest(url: dropbox ? api.appendingPathComponent("users/get_current_account") : URL(string: api.absoluteString + "/me")!)
+                        r.httpMethod = dropbox ? "POST" : "GET"
+                        r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                        return r
+                    }
+                    return r?.1.statusCode ?? 0
+                }
+            }
+            var out: [Int] = []
+            for await c in group { out.append(c) }
+            return out
+        }
+        let after = await refreshes()
+        await session.close()
+        check(codes.allSatisfy { $0 == 200 } && after - before == 1, "Parallel requests share one token refresh (\(after - before) refreshes, \(codes))")
+    }
+
     private static func run(_ s: RemoteServer, password: String, base: String) async {
         var s = s, password = password
         // Cloud: "signin" as the secret runs the browser sign-in against the fake server first.
@@ -65,6 +96,7 @@ enum RemoteSelfTest {
         } catch {
             check(false, "Test Connection: \(error.localizedDescription)"); return
         }
+        if s.kind.isCloud && !s.host.isEmpty { await checkSingleRefresh(s, refreshToken: password) }
         if s.kind == .s3, !base.isEmpty {
             let buckets = (try? await RemoteManager.shared.run(sid) { try await $0.list("/") }) ?? []
             if !buckets.contains(where: { "/" + $0.name == base }) {
