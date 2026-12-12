@@ -78,7 +78,7 @@ final class SFTPFileSystem: RemoteFileSystem, @unchecked Sendable {
     func list(_ path: String) async throws -> [RemoteEntry] {
         let names = try await friendly(path) { try await sftp.listDirectory(atPath: path) }
         var out: [RemoteEntry] = []
-        for comp in names.flatMap(\.components) where comp.filename != "." && comp.filename != ".." {
+        for comp in names.flatMap(\.components) where RemoteEntry.isSafeName(comp.filename) {
             let a = comp.attributes
             let type = (a.permissions ?? 0) & 0o170000
             var isDir = type == 0o040000

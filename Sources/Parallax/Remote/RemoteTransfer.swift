@@ -65,6 +65,28 @@ enum RemoteTransfer {
         return out
     }
 
+    // MARK: Containment
+
+    /// True when `u` is `root` or somewhere inside it. A last check before writing, so a name from a server
+    /// can never put a file outside the folder it was meant for.
+    static func isInside(_ u: URL, _ root: URL) -> Bool {
+        if let id = u.remoteServerID {
+            guard id == root.remoteServerID else { return false }
+            let r = root.remotePath, p = u.remotePath
+            return p == r || r == "/" || p.hasPrefix(r + "/")
+        }
+        guard u.isFileURL, root.isFileURL else { return false }
+        let r = root.standardizedFileURL.path, p = u.standardizedFileURL.path
+        return p == r || r == "/" || p.hasPrefix(r + "/")
+    }
+
+    /// Throws unless `u` is inside `root`.
+    static func requireInside(_ u: URL, _ root: URL) throws {
+        guard isInside(u, root) else {
+            throw RemoteError.message("Parallax skipped this transfer because an item’s name would have put it outside “\(root.lastPathComponent)”.")
+        }
+    }
+
     // MARK: Run
 
     /// Copies (or moves) `sources` into the folder `dest`. Returns the top-level destination URLs.
@@ -91,12 +113,14 @@ enum RemoteTransfer {
             }
             taken.insert(name)
             let target = dest.child(name)
+            try requireInside(target, dest)
             created.append(target)
             moved.append(src)
             if src.isDirectory == true {
                 steps.append(.folder(target))
                 for c in try await contents(of: src.url) {
                     let from = src.url.child(c.rel), to = target.child(toServer ? c.rel.nfc : c.rel)
+                    try requireInside(to, target)
                     steps.append(c.isDir ? .folder(to) : .file(from: from, to: to, size: c.size))
                 }
             } else {

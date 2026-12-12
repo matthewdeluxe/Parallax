@@ -8,6 +8,17 @@ struct RemoteEntry: Sendable, Hashable {
     var size: Int64
     var modified: Date?
     var isSymlink = false
+
+    /// Whether a name from a server can be used as one path component. Servers are untrusted: a name that is empty,
+    /// "." or "..", or that holds "/" or NUL, could point a download outside the folder it was meant for.
+    static func isSafeName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+    }
+}
+
+extension Array where Element == RemoteEntry {
+    /// Drops entries whose names can't be used safely as a path component.
+    var safeNames: [RemoteEntry] { filter { RemoteEntry.isSafeName($0.name) } }
 }
 
 enum RemoteError: LocalizedError {
@@ -71,7 +82,7 @@ protocol RemoteFileSystem: AnyObject, Sendable {
 extension RemoteFileSystem {
     func delete(_ path: String, isDirectory: Bool) async throws {
         guard isDirectory else { try await removeFile(path); return }
-        for e in try await list(path) {
+        for e in try await list(path).safeNames {
             try await delete(path + "/" + e.name, isDirectory: e.isDirectory && !e.isSymlink)
         }
         try await removeDirectory(path)
@@ -83,7 +94,7 @@ extension RemoteFileSystem {
         var queue: [String] = [""]
         while let rel = queue.first {
             queue.removeFirst()
-            for e in try await list(rel.isEmpty ? path : path + "/" + rel) {
+            for e in try await list(rel.isEmpty ? path : path + "/" + rel).safeNames {
                 let r = rel.isEmpty ? e.name : rel + "/" + e.name
                 out.append((r, e))
                 if e.isDirectory && !e.isSymlink { queue.append(r) }
