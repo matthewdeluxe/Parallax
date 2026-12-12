@@ -106,7 +106,7 @@ final class DropboxFileSystem: RemoteFileSystem, @unchecked Sendable {
                 out.append(RemoteEntry(name: name, isDirectory: dir, size: (e["size"] as? NSNumber)?.int64Value ?? 0,
                                        modified: CloudJSON.date(e["client_modified"]) ?? CloudJSON.date(e["server_modified"])))
             }
-            guard json["has_more"] as? Bool == true, let cursor = json["cursor"] as? String else { return out }
+            guard json["has_more"] as? Bool == true, let cursor = json["cursor"] as? String else { return out.safeNames }
             json = try await rpc("files/list_folder/continue", ["cursor": cursor])
         }
     }

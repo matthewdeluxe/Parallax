@@ -99,7 +99,7 @@ final class OneDriveFileSystem: RemoteFileSystem, @unchecked Sendable {
             }
             next = json["@odata.nextLink"] as? String
         }
-        return out
+        return out.safeNames
     }
 
     // MARK: Transfers

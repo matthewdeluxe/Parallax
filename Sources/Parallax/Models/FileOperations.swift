@@ -103,6 +103,9 @@ enum FileWorker {
         return (done, nil)
     }
 
+    /// Names for zip's command line, relative to the sources' folder and never parseable as options.
+    static func zipArguments(for sources: [URL]) -> [String] { sources.map { "./" + $0.lastPathComponent } }
+
     static func compress(_ sources: [URL], in dir: URL) -> (URL?, String?) {
         let p = Process()
         let out: URL
@@ -114,7 +117,9 @@ enum FileWorker {
             out = Naming.uniqueURL(for: dir.appendingPathComponent("Archive.zip"))
             p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
             p.currentDirectoryURL = dir
-            p.arguments = ["-r", "-q", "-y", out.path] + sources.map(\.lastPathComponent)
+            // "./" keeps a name that starts with "-" from being read as an option (zip's -TT runs a command).
+            // zip drops the "./" when it stores the name.
+            p.arguments = ["-r", "-q", "-y", out.path] + zipArguments(for: sources)
         }
         do {
             try p.run()

@@ -193,11 +193,12 @@ enum FolderSync {
         return result
     }
 
-    /// Remembers both folders as they are now, for the next two-way sync.
-    static func recordBaseline(_ a: URL, _ b: URL) async throws {
+    /// Remembers both folders as they are now, for the next two-way sync. `unsynced` holds the relative paths of
+    /// planned changes that weren't applied (switched off in the preview), which must not be recorded as in sync.
+    static func recordBaseline(_ a: URL, _ b: URL, unsynced: Set<String> = []) async throws {
         async let la = RemoteTransfer.contents(of: a)
         async let lb = RemoteTransfer.contents(of: b)
-        try SyncBaseline.save(a, b, try await la, try await lb)
+        try SyncBaseline.save(a, b, try await la, try await lb, unsynced: unsynced)
     }
 
     /// Applies the chosen actions in the transfer queue.
@@ -209,6 +210,11 @@ enum FolderSync {
         func from(_ a: SyncAction) -> URL { a.toDest ? source : dest }
         func to(_ a: SyncAction) -> URL { a.toDest ? dest : source }
         func key(_ prefix: String, _ a: SyncAction) -> String { "\(prefix):\(a.toDest ? ">" : "<"):\(a.rel)" }
+        // Every path stays inside the two folders being synced, whatever names the listings returned.
+        for a in actions {
+            try RemoteTransfer.requireInside(to(a).child(a.destRel), to(a))
+            if a.kind != .delete { try RemoteTransfer.requireInside(from(a).child(a.rel), from(a)) }
+        }
         for f in actions.filter({ $0.kind == .folder }).sorted(by: { $0.rel.count < $1.rel.count }) {
             try await control.checkpoint()
             if progress.isCompleted(key("folder", f)) { continue }
@@ -268,14 +274,30 @@ enum SyncBaseline {
         return f.date
     }
 
-    static func save(_ a: URL, _ b: URL, _ left: FolderSync.Listing, _ right: FolderSync.Listing) throws {
+    /// Saves both listings as the new baseline. Items under a path in `unsynced` (switched off in the preview)
+    /// keep their previous record, or get none, so the next sync still sees them as different.
+    static func save(_ a: URL, _ b: URL, _ left: FolderSync.Listing, _ right: FolderSync.Listing, unsynced: Set<String> = []) throws {
         let (u, swapped) = location(a, b)
+        let previous = (try? Data(contentsOf: u)).flatMap { try? JSONDecoder().decode(File.self, from: $0) }?.entries ?? [:]
+        let skipped = Set(unsynced.map(\.nfc))
+        func isSkipped(_ rel: String) -> Bool {
+            skipped.contains(rel) || skipped.contains { rel.hasPrefix($0 + "/") }
+        }
         let rmap = Dictionary(right.map { ($0.rel.nfc, $0) }, uniquingKeysWith: { x, _ in x })
         var entries: [String: Entry] = [:]
         for l in left {
-            guard let r = rmap[l.rel.nfc], l.isDir == r.isDir else { continue }
+            let k = l.rel.nfc
+            if !skipped.isEmpty && isSkipped(k) {
+                if let old = previous[k] { entries[k] = old }
+                continue
+            }
+            guard let r = rmap[k], l.isDir == r.isDir else { continue }
             let sa = Side(size: l.isDir ? 0 : l.size, modified: l.modified), sb = Side(size: r.isDir ? 0 : r.size, modified: r.modified)
-            entries[l.rel.nfc] = Entry(isDir: l.isDir, a: swapped ? sb : sa, b: swapped ? sa : sb)
+            entries[k] = Entry(isDir: l.isDir, a: swapped ? sb : sa, b: swapped ? sa : sb)
+        }
+        // A skipped item that's now only on the right keeps its record too, so a skipped delete is offered again.
+        for r in right where !skipped.isEmpty && entries[r.rel.nfc] == nil && isSkipped(r.rel.nfc) {
+            if let old = previous[r.rel.nfc] { entries[r.rel.nfc] = old }
         }
         let (x, y) = swapped ? (b, a) : (a, b)
         try JSONEncoder().encode(File(a: x.absoluteString, b: y.absoluteString, date: Date(), entries: entries)).write(to: u, options: .atomic)
@@ -509,9 +531,12 @@ struct SyncSheet: View {
         let src = request.source, dst = request.destination
         let both = twoWay
         let final = list
+        // Changes left out of this sync stay out of the baseline, so they show up again next time.
+        let applied = Set(final.map(\.id))
+        let unsynced = Set(actions.filter { !applied.contains($0.id) }.flatMap { [$0.rel, $0.destRel] })
         TransferQueue.shared.add("Synchronizing \(src.displayName) \(both ? "⇄" : "→") \(dst.displayName)", symbol: "arrow.triangle.2.circlepath") { control, progress in
             try await FolderSync.run(final, from: src, to: dst, control: control, progress: progress)
-            if both { try await FolderSync.recordBaseline(src, dst) }
+            if both { try await FolderSync.recordBaseline(src, dst, unsynced: unsynced) }
         } onComplete: { [weak app] ok in
             app?.reloadTabs(showing: both ? [src, dst] : [dst])
             if ok { app?.playSound("Glass"); app?.showToast("“\(dst.displayName)” is in sync", symbol: "checkmark.circle.fill") }

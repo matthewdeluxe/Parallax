@@ -245,6 +245,24 @@ final class TempDir {
         #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)) == ["delete:two.txt>", "update:one.txt<"])
     }
 
+    @Test func skippedChangesStayVisibleAfterSync() async throws {
+        let dir = TempDir()
+        let a = dir.url.appendingPathComponent("A"), b = dir.url.appendingPathComponent("B")
+        dir.write("A/both.txt", "1"); dir.write("B/both.txt", "22")
+        dir.write("A/gone.txt", "g"); dir.write("B/gone.txt", "g")
+        SyncBaseline.forget(a, b)
+        defer { SyncBaseline.forget(a, b) }
+        // A conflict switched off in the preview must not be recorded as in sync.
+        #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)).contains { $0.hasPrefix("update!:both.txt") })
+        try await FolderSync.recordBaseline(a, b, unsynced: ["both.txt"])
+        #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)).contains { $0.hasPrefix("update!:both.txt") })
+        // Nor a delete that was switched off: it's offered again next time.
+        try FileManager.default.removeItem(at: a.appendingPathComponent("gone.txt"))
+        #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)).contains("delete:gone.txt>"))
+        try await FolderSync.recordBaseline(a, b, unsynced: ["both.txt", "gone.txt"])
+        #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)).contains("delete:gone.txt>"))
+    }
+
     @Test func baselineWorksEitherWayRound() throws {
         let a = URL(fileURLWithPath: "/tmp/px-a-\(UUID())"), b = URL(fileURLWithPath: "/tmp/px-b-\(UUID())")
         defer { SyncBaseline.forget(a, b) }
@@ -418,5 +436,63 @@ final class TempDir {
         #expect(CloudSession.retryDelay("7", attempt: 1) == 7)
         #expect(CloudSession.retryDelay(nil, attempt: 3) == 6)
         #expect(CloudSession.retryDelay("600", attempt: 1) == 30)
+    }
+}
+
+// MARK: - Untrusted names
+
+/// A server that answers every listing with the same entries, some of them hostile.
+private final class HostileServer: RemoteFileSystem, @unchecked Sendable {
+    var listed: [String] = []
+    func list(_ path: String) async throws -> [RemoteEntry] {
+        listed.append(path)
+        guard path == "/root" else { return [] }
+        return ["ok.txt", "..", ".", "", "../../escape", "a/b", "nul\0x"].map { RemoteEntry(name: $0, isDirectory: false, size: 1, modified: nil) }
+            + [RemoteEntry(name: "..", isDirectory: true, size: 0, modified: nil)]
+    }
+    func download(_ path: String, to local: URL, control: TransferControl, progress: @escaping ByteProgress) async throws {}
+    func upload(_ local: URL, to path: String, control: TransferControl, progress: @escaping ByteProgress) async throws {}
+    func makeDirectory(_ path: String) async throws {}
+    func removeFile(_ path: String) async throws {}
+    func removeDirectory(_ path: String) async throws {}
+    func rename(_ from: String, to: String) async throws {}
+    func close() async {}
+}
+
+@Suite struct UntrustedNameTests {
+    @Test func onlyPlainNamesAreSafe() {
+        for ok in ["a.txt", ".hidden", "...", "a b", "ü", "a\\b"] { #expect(RemoteEntry.isSafeName(ok), "\(ok)") }
+        for bad in ["", ".", "..", "a/b", "/", "../x", "x\0"] { #expect(!RemoteEntry.isSafeName(bad), "\(bad)") }
+    }
+
+    @Test func walkSkipsNamesThatClimbOut() async throws {
+        let fs = HostileServer()
+        let found = try await fs.walk("/root")
+        #expect(found.map(\.relative) == ["ok.txt"])
+        // The ".." folder wasn't followed, so the walk can't loop back on itself.
+        #expect(fs.listed == ["/root"])
+    }
+
+    @Test func containmentCatchesEscapes() {
+        let dest = URL(fileURLWithPath: "/tmp/px dest")
+        #expect(RemoteTransfer.isInside(dest.appendingPathComponent("a/b.txt"), dest))
+        #expect(RemoteTransfer.isInside(dest, dest))
+        #expect(!RemoteTransfer.isInside(dest.appendingPathComponent("../x"), dest))
+        #expect(!RemoteTransfer.isInside(URL(fileURLWithPath: "/tmp/px dest2/x"), dest))
+        let id = UUID(), root = RemoteURL.make(id, "/bucket/in")
+        #expect(RemoteTransfer.isInside(root.child("f"), root))
+        #expect(!RemoteTransfer.isInside(root.child("../../etc"), root))
+        #expect(!RemoteTransfer.isInside(RemoteURL.make(UUID(), "/bucket/in/f"), root))
+        #expect(RemoteTransfer.isInside(RemoteURL.make(id, "/anything"), RemoteURL.make(id, "/")))
+    }
+
+    @Test func compressTreatsDashNamesAsFiles() throws {
+        #expect(FileWorker.zipArguments(for: [URL(fileURLWithPath: "/x/-TT"), URL(fileURLWithPath: "/x/a")]) == ["./-TT", "./a"])
+        let dir = TempDir()
+        let a = dir.write("-T", "t"), b = dir.write("a.txt", "a")
+        let (out, err) = FileWorker.compress([a, b], in: dir.url)
+        #expect(err == nil)
+        let names = try out.map { try ZipReader.read($0).entries.map(\.name).sorted() }
+        #expect(names == ["-T", "a.txt"])
     }
 }
