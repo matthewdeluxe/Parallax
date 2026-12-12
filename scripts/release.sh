@@ -49,6 +49,10 @@ cat > $OUT/appcast.xml <<XML
       <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <link>$PAGE</link>
+      <!-- Builds before 7 (0.6.0 and earlier) trust the update key that was lost in December 2026, so they can't
+           verify anything signed now. For them this is an informational update: Sparkle shows it with a link to the
+           release page instead of downloading it. Keep this in every appcast. -->
+      <sparkle:informationalUpdate><sparkle:belowVersion>7</sparkle:belowVersion></sparkle:informationalUpdate>
       <description><![CDATA[<p>Parallax $VERSION is ready. <a href="$PAGE">Read what’s new</a>.</p>]]></description>
       <enclosure url="https://github.com/$REPO/releases/download/$TAG/Parallax.zip" type="application/octet-stream" $SIGNATURE />
     </item>
