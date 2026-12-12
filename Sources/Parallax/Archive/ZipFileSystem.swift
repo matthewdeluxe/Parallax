@@ -234,16 +234,15 @@ final class ZipFileSystem: RemoteFileSystem, @unchecked Sendable {
     private func writeItem(_ item: Item, to h: FileHandle, from src: FileHandle) throws -> ZipEntry {
         switch item {
         case .existing(let e):
-            let dataStart = try ZipReader.dataOffset(src, e, archiveName: name)
+            // Copied as-is: flags, DOS time and extra fields (AES, ZipCrypto check byte) stay as they were.
+            let local = try ZipReader.localHeader(src, e, archiveName: name)
             let out = try ZipWriter.writeLocal(h, name: e.name, method: e.method, crc: e.crc, compressedSize: e.compressedSize,
-                                               size: e.size, modified: e.modified, mode: e.unixMode)
-            try src.seek(toOffset: dataStart)
+                                               size: e.size, modified: e.modified, mode: e.unixMode, flags: e.flags,
+                                               keep: local.extra, centralExtra: e.extra, dosStamp: e.dosStamp)
+            try src.seek(toOffset: local.dataStart)
             try ZipWriter.copy(src, to: h, count: e.compressedSize)
-            // Encryption headers travel with the data; keep the flag so readers know.
-            var kept = out
-            kept.flags |= e.flags & 1
-            if e.flags & 1 != 0 { try patchFlags(h, at: out.localOffset, flags: kept.flags) }
-            return kept
+            if out.hasDescriptor { try ZipWriter.writeDescriptor(h, out) }
+            return out
         case let .staged(n, data, modified):
             let out = try ZipWriter.writeLocal(h, name: n, method: data.method, crc: data.crc, compressedSize: data.compressedSize,
                                                size: data.size, modified: modified, mode: nil)
@@ -254,14 +253,6 @@ final class ZipFileSystem: RemoteFileSystem, @unchecked Sendable {
         case let .folder(n, modified):
             return try ZipWriter.writeLocal(h, name: n, method: 0, crc: 0, compressedSize: 0, size: 0, modified: modified, mode: nil)
         }
-    }
-
-    private func patchFlags(_ h: FileHandle, at offset: UInt64, flags: UInt16) throws {
-        let end = try h.offset()
-        try h.seek(toOffset: offset + 6)
-        var w = ByteWriter(); w.u16(flags)
-        try h.write(contentsOf: Data(w.bytes))
-        try h.seek(toOffset: end)
     }
 
     private func exists(_ k: String, in list: [ZipEntry]) -> (file: Bool, folder: Bool) {
