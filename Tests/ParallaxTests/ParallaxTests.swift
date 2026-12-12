@@ -258,9 +258,9 @@ final class TempDir {
         #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)).contains { $0.hasPrefix("update!:both.txt") })
         // Nor a delete that was switched off: it's offered again next time.
         try FileManager.default.removeItem(at: a.appendingPathComponent("gone.txt"))
-        #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)).contains("delete:gone.txt<"))
+        #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)).contains("delete:gone.txt>"))
         try await FolderSync.recordBaseline(a, b, unsynced: ["both.txt", "gone.txt"])
-        #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)).contains("delete:gone.txt<"))
+        #expect(kinds(try await FolderSync.planTwoWay(a, b, compare: .sizeOnly)).contains("delete:gone.txt>"))
     }
 
     @Test func baselineWorksEitherWayRound() throws {
