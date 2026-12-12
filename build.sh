@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION=0.6.0
-BUILD=6
+VERSION=0.6.1
+BUILD=7
 
 SWIFT_EXTRA=()
 source scripts/env.sh
