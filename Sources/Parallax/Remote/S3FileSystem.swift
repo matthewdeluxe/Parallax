@@ -186,7 +186,8 @@ final class S3FileSystem: RemoteFileSystem, @unchecked Sendable {
             }
             token = x.fields["IsTruncated"] == "true" ? x.fields["NextContinuationToken"] : nil
         } while token != nil
-        return out
+        // Keys like "a/../b" or "a//b" are legal in S3 but can't be shown as folders or downloaded safely.
+        return out.safeNames
     }
 
     func download(_ path: String, to local: URL, control: TransferControl, progress: @escaping ByteProgress) async throws {

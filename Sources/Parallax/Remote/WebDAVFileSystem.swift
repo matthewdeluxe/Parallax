@@ -57,7 +57,7 @@ final class WebDAVFileSystem: RemoteFileSystem, @unchecked Sendable {
             guard p != self_, !p.isEmpty else { return nil }
             let name = (p as NSString).lastPathComponent
             return RemoteEntry(name: name, isDirectory: r.isCollection, size: r.length, modified: r.modified)
-        }
+        }.safeNames
     }
 
     // MARK: Transfers
