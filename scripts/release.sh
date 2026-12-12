@@ -20,9 +20,28 @@ if gh release view "$TAG" --repo $REPO >/dev/null 2>&1; then
   echo "$TAG is already released. Bump VERSION and BUILD in build.sh." >&2; exit 1
 fi
 
+# GitHub tags the release on main's tip, so build exactly that: a clean tree at the pushed origin/main.
+[[ -z $(git status --porcelain) ]] || { echo "Commit or stash your changes first: a release is built from a clean tree." >&2; exit 1; }
+git fetch -q origin main
+[[ $(git rev-parse HEAD) == $(git rev-parse origin/main) ]] || {
+  echo "Check out main as pushed to GitHub (HEAD is $(git rev-parse --short HEAD), origin/main is $(git rev-parse --short origin/main))." >&2; exit 1
+}
+# Installed copies only take an update whose BUILD is higher than theirs.
+LIVE_BUILD=$(curl -fsSL "https://github.com/$REPO/releases/latest/download/appcast.xml" 2>/dev/null \
+  | sed -n 's:.*<sparkle\:version>\([0-9][0-9]*\)</sparkle\:version>.*:\1:p' | head -1 || true)
+if [[ -n $LIVE_BUILD ]] && (( BUILD <= LIVE_BUILD )); then
+  echo "BUILD is $BUILD but the published release is already $LIVE_BUILD. Raise BUILD in build.sh." >&2; exit 1
+fi
+
 ./build.sh
 SIGNER=$(codesign -dvv build/Parallax.app 2>&1 | sed -n 's/^Authority=//p' | head -1)
 [[ $SIGNER == "Parallax Self-Signed" ]] || { echo "Release builds must be signed with the Parallax certificate (got: ${SIGNER:-ad hoc})." >&2; exit 1; }
+# The signing key must match the public key installed copies check updates with, or they reject this one.
+KEY_PUB=$(swift scripts/sparkle_key.swift --public "$SECRETS/ed25519.key")
+APP_PUB=$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' build/Parallax.app/Contents/Info.plist)
+[[ $KEY_PUB == "$(<scripts/sparkle_public_key)" && $KEY_PUB == "$APP_PUB" ]] || {
+  echo "ed25519.key doesn't match scripts/sparkle_public_key or the app's SUPublicEDKey. Updates signed with it would be rejected." >&2; exit 1
+}
 
 rm -rf $OUT; mkdir -p $OUT
 ditto -c -k --keepParent build/Parallax.app $OUT/Parallax.zip
