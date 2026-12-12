@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Builds a release and everything GitHub needs to serve it as an update.
-#   scripts/release.sh            build, zip, sign the update and write the appcast into build/release
-#   scripts/release.sh --publish  …then create the GitHub release (tag vVERSION) and upload both files
+#   scripts/release.sh            build, zip, sign the update, write the appcast and make the DMG into build/release
+#   scripts/release.sh --publish  …then create the GitHub release (tag vVERSION) and upload all three files
 #
 # Bump VERSION and BUILD in build.sh first. BUILD must go up every release: Sparkle compares it to decide
 # whether an update is newer. Needs the keys made by scripts/release-setup.sh.
@@ -26,6 +26,7 @@ SIGNER=$(codesign -dvv build/Parallax.app 2>&1 | sed -n 's/^Authority=//p' | hea
 
 rm -rf $OUT; mkdir -p $OUT
 ditto -c -k --keepParent build/Parallax.app $OUT/Parallax.zip
+scripts/make_dmg.sh $OUT/Parallax.dmg
 
 SIGN_UPDATE=$(find .build/artifacts -path '*Sparkle/bin/sign_update' -type f | head -1)
 [[ -x $SIGN_UPDATE ]] || { echo "Sparkle's sign_update wasn't found under .build/artifacts." >&2; exit 1; }
@@ -57,8 +58,8 @@ XML
 xmllint --noout $OUT/appcast.xml
 
 echo
-echo "Ready: $OUT/Parallax.zip and $OUT/appcast.xml for $VERSION ($BUILD)."
-PUBLISH=(gh release create "$TAG" $OUT/Parallax.zip $OUT/appcast.xml --repo $REPO --title "Parallax $VERSION" --generate-notes)
+echo "Ready: $OUT/Parallax.dmg, $OUT/Parallax.zip and $OUT/appcast.xml for $VERSION ($BUILD)."
+PUBLISH=(gh release create "$TAG" $OUT/Parallax.dmg $OUT/Parallax.zip $OUT/appcast.xml --repo $REPO --title "Parallax $VERSION" --generate-notes)
 if [[ ${1:-} == --publish ]]; then
   "${PUBLISH[@]}"
 else

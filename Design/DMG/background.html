@@ -1,0 +1,24 @@
+<!-- Source for background.png and background@2x.png (660×400 at 1× and 2×). Render it at both scales and save over them. Icons sit at (165, 190) and (495, 190); see scripts/dmg_settings.py. -->
+<!DOCTYPE html><html><head><style>
+html,body{margin:0;width:660px;height:400px;overflow:hidden}
+body{font-family:-apple-system,"SF Pro Display","Inter","Helvetica Neue",Arial,sans-serif;
+ background:
+  radial-gradient(420px 320px at 0% 0%, rgba(245,188,110,.30), transparent 70%),
+  radial-gradient(420px 320px at 0% 100%, rgba(236,108,96,.22), transparent 70%),
+  radial-gradient(420px 320px at 100% 0%, rgba(118,214,186,.30), transparent 70%),
+  radial-gradient(420px 320px at 100% 100%, rgba(58,112,220,.22), transparent 70%),
+  #f7f7f8;position:relative}
+.divider{position:absolute;left:329px;top:0;width:2px;height:400px;
+ background:linear-gradient(to bottom,rgba(255,255,255,0),rgba(255,255,255,.95) 30%,rgba(255,255,255,.95) 70%,rgba(255,255,255,0))}
+.arrow{position:absolute;left:250px;top:165px;width:160px;height:50px}
+.title{position:absolute;left:0;right:0;top:34px;text-align:center;font-size:22px;font-weight:600;color:#2a2d34;letter-spacing:-.2px}
+.sub{position:absolute;left:0;right:0;bottom:30px;text-align:center;font-size:12.5px;color:#6b6f78}
+</style></head><body>
+<div class="divider"></div>
+<div class="title">Install Parallax</div>
+<svg class="arrow" viewBox="0 0 160 50"><defs><linearGradient id="g" x1="0" x2="1">
+<stop offset="0" stop-color="#ef8a62"/><stop offset="1" stop-color="#4a8fd0"/></linearGradient>
+<filter id="s" x="-20%" y="-50%" width="140%" height="200%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-opacity=".18"/></filter></defs>
+<path filter="url(#s)" d="M12 21 H120 V9 a3 3 0 0 1 4.7-2.5 L150 22.5 a3 3 0 0 1 0 5 L124.7 43.5 A3 3 0 0 1 120 41 V29 H12 a4 4 0 0 1 0-8z" fill="url(#g)"/></svg>
+<div class="sub">Drag Parallax onto the Applications folder.</div>
+</body></html>

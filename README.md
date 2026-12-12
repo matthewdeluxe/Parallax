@@ -22,8 +22,8 @@ Parallax puts two folders side by side, each with its own tabs, so moving and co
 
 ## Install
 
-1. Download `Parallax.zip` from the [latest release](https://github.com/matthewdeluxe/Parallax/releases/latest) and unzip it.
-2. Drag **Parallax.app** into **Applications**.
+1. Download `Parallax.dmg` from the [latest release](https://github.com/matthewdeluxe/Parallax/releases/latest) and open it. (`Parallax.zip` has the same app, if you prefer.)
+2. Drag **Parallax** onto the **Applications** folder in the window that opens, then eject the disk image.
 3. Open it. Parallax is signed, but with the project's own certificate rather than an Apple Developer ID, so macOS warns the first time:
    - **macOS 14:** right-click the app, choose **Open**, then click **Open** again.
    - **macOS 15 and later:** open it once and dismiss the warning, then go to **System Settings › Privacy & Security**, scroll down and click **Open Anyway**.
@@ -177,7 +177,7 @@ For each release, raise `VERSION` and `BUILD` in `build.sh`, then:
 scripts/release.sh --publish
 ```
 
-It builds and signs the app, zips it, signs the zip for Sparkle, writes `appcast.xml`, and creates the GitHub release with both files attached. Without `--publish` it stops before uploading and prints the command.
+It builds and signs the app, zips it, signs the zip for Sparkle, writes `appcast.xml`, makes `Parallax.dmg` with `scripts/make_dmg.sh`, and creates the GitHub release with all three attached. Sparkle updates use the zip; the DMG is for first installs. `make_dmg.sh` also works on its own after `./build.sh`; it installs [dmgbuild](https://github.com/dmgbuild/dmgbuild) (pinned and hash-checked) into `build/` the first time. The background's source is `Design/DMG/background.html`. Without `--publish` it stops before uploading and prints the command.
 
 ## License
 
