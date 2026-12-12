@@ -306,7 +306,7 @@ extension AppModel {
     func removeServer(_ s: RemoteServer) {
         Task {
             await disconnect(s)
-            if s.kind == .sftp { TrustOnFirstUse.forget(host: s.host, port: s.port) }
+            if s.kind == .sftp { HostKeyValidator.forget(host: s.host, port: s.port) }
             ServerStore.shared.remove(s.id)
         }
     }

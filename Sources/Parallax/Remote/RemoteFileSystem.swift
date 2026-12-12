@@ -25,6 +25,8 @@ enum RemoteError: LocalizedError {
     case unknownServer
     case authentication(String)
     case hostKeyChanged(String)
+    case hostKeyNotTrusted(String)
+    case hostKeyRevoked(String)
     case http(Int, String)
     case unsupported(String)
     case message(String)
@@ -34,7 +36,9 @@ enum RemoteError: LocalizedError {
         case .unknownServer: "This server is no longer saved."
         case .authentication(let s): "Couldn’t sign in to \(s). Check the user name and password."
         case .hostKeyChanged(let host):
-            "The identity of \(host) has changed since you last connected. This can mean someone is intercepting the connection. If the server was reinstalled, remove it in Settings › Connections and add it again."
+            "The identity of \(host) has changed since you last connected, so Parallax didn’t connect. This can mean someone is intercepting the connection."
+        case .hostKeyNotTrusted(let host): "Didn’t connect to \(host) because its host key wasn’t trusted."
+        case .hostKeyRevoked(let host): "The host key of \(host) is marked as revoked in known_hosts, so Parallax didn’t connect."
         case .http(let code, let path): "The server answered \(code) (\(HTTPURLResponse.localizedString(forStatusCode: code))) for \(path)."
         case .unsupported(let what): "\(what) isn’t supported on this server."
         case .message(let m): m
@@ -141,7 +145,12 @@ final class RemoteManager {
                     case .s3: return try await S3FileSystem.connect(server, secret: secret)
                     }
                 }
-                group.addTask { try await Task.sleep(for: .seconds(25)); return nil }
+                group.addTask {
+                    // A host-key question pauses the clock: the limit counts from when it's answered.
+                    try await Task.sleep(for: .seconds(25))
+                    while await HostKeyPrompt.holdsTimeout(grace: .seconds(25)) { try await Task.sleep(for: .seconds(1)) }
+                    return nil
+                }
                 let first = try await group.next() ?? nil
                 group.cancelAll()
                 guard let fs = first else {

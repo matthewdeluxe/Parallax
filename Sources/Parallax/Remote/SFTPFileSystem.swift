@@ -17,7 +17,7 @@ final class SFTPFileSystem: RemoteFileSystem, @unchecked Sendable {
 
     static func connect(_ server: RemoteServer, password: String) async throws -> SFTPFileSystem {
         let auth = try authentication(server, password: password)
-        let validator = TrustOnFirstUse(host: server.host, port: server.port)
+        let validator = HostKeyValidator(host: server.host, port: server.port)
         let ssh: SSHClient
         do {
             ssh = try await SSHClient.connect(
@@ -29,7 +29,7 @@ final class SFTPFileSystem: RemoteFileSystem, @unchecked Sendable {
         } catch let e as RemoteError {
             throw e
         } catch {
-            if validator.rejected { throw RemoteError.hostKeyChanged(server.host) }
+            if let refusal = validator.refusal { throw refusal }
             let text = String(describing: error).lowercased()
             if text.contains("auth") { throw RemoteError.authentication(server.host) }
             throw RemoteError.message("Couldn’t connect to \(server.host):\(server.port). \(error.localizedDescription)")
@@ -176,40 +176,51 @@ final class SFTPFileSystem: RemoteFileSystem, @unchecked Sendable {
     }
 }
 
-/// Remembers each server's host key the first time and refuses to connect if it later changes.
-final class TrustOnFirstUse: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
-    static let defaultsKey = "knownHosts"
+/// Checks the server's host key: keys accepted before, then ~/.ssh/known_hosts, then the person.
+/// A changed key is never accepted without asking.
+final class HostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     let host: String
     let port: Int
-    private(set) var rejected = false
+    /// Why the key was refused, for a clearer error than the transport's.
+    private(set) var refusal: RemoteError?
 
     init(host: String, port: Int) { self.host = host; self.port = port }
 
-    private var entry: String { "[\(host.lowercased())]:\(port)" }
-
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
-        let presented = String(openSSHPublicKey: hostKey)
-        let d = UserDefaults.standard
-        var known = d.dictionary(forKey: Self.defaultsKey) as? [String: String] ?? [:]
-        if let saved = known[entry] {
-            if saved == presented {
+        let presented = HostKeys.normalize(String(openSSHPublicKey: hostKey))
+        let question: HostKeyPrompt.Question
+        if let saved = HostKeys.saved(host, port) {
+            if saved == presented { return validationCompletePromise.succeed(()) }
+            question = .changed(old: saved)
+        } else {
+            switch HostKeys.systemVerdict(host: host, port: port, key: presented) {
+            case .trusted:
+                HostKeys.save(presented, host: host, port: port)
+                return validationCompletePromise.succeed(())
+            case .revoked:
+                refusal = .hostKeyRevoked(host)
+                return validationCompletePromise.fail(RemoteError.hostKeyRevoked(host))
+            case .changed(let old): question = .changed(old: old)
+            case .unknown: question = .new
+            }
+        }
+        let (host, port) = (host, port)
+        Task { @MainActor in
+            if await HostKeyPrompt.ask(question, host: host, port: port, key: presented) {
+                HostKeys.save(presented, host: host, port: port)
                 validationCompletePromise.succeed(())
             } else {
-                rejected = true
-                validationCompletePromise.fail(RemoteError.hostKeyChanged(host))
+                let e: RemoteError
+                switch question {
+                case .changed: e = .hostKeyChanged(host)
+                case .new: e = .hostKeyNotTrusted(host)
+                }
+                self.refusal = e
+                validationCompletePromise.fail(e)
             }
-        } else {
-            known[entry] = presented
-            d.set(known, forKey: Self.defaultsKey)
-            validationCompletePromise.succeed(())
         }
     }
 
     /// Forgets a server's key (used when a server is removed).
-    static func forget(host: String, port: Int) {
-        let d = UserDefaults.standard
-        var known = d.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
-        known["[\(host.lowercased())]:\(port)"] = nil
-        d.set(known, forKey: defaultsKey)
-    }
+    static func forget(host: String, port: Int) { HostKeys.save(nil, host: host, port: port) }
 }

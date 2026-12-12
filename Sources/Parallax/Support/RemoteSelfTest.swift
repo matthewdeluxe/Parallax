@@ -41,11 +41,42 @@ enum RemoteSelfTest {
         while job.state.isActive && Date().timeIntervalSince(start) < timeout { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
+    /// A remembered key connects silently; a different remembered key asks and, refused, blocks the connection.
+    private static func checkHostKeys(_ s: RemoteServer, password: String, asked: () -> [String]) async {
+        let saved = HostKeys.saved(s.host, s.port)
+        check(saved != nil && asked().count == 1 && asked()[0].hasPrefix("new SHA256:"),
+              "Host key asked once and saved (\(asked().first ?? "not asked"))")
+        try? await RemoteManager.test(s, secret: password)
+        check(asked().count == 1, "Saved host key connects without asking")
+        // Pretend the server's key changed: remember a different key of the same type.
+        let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+        HostKeys.save(other, host: s.host, port: s.port)
+        do {
+            try await RemoteManager.test(s, secret: password)
+            check(false, "Changed host key blocks the connection")
+        } catch RemoteError.hostKeyChanged {
+            check(asked().last == "changed", "Changed host key blocks the connection")
+        } catch {
+            check(false, "Changed host key blocks the connection: \(error.localizedDescription)")
+        }
+        HostKeys.save(saved, host: s.host, port: s.port)
+    }
+
     private static func run(_ s: RemoteServer, password: String, base: String) async {
         let fm = FileManager.default
         ServerStore.shared.save(s, password: password)
         defer { ServerStore.shared.remove(s.id) }
         let sid = s.id
+
+        // SFTP: new keys are trusted without asking, changed keys are refused, and the saved key is checked.
+        var asked: [String] = []
+        if s.kind == .sftp {
+            HostKeyPrompt.decide = { q, _, key in
+                if case .new = q { asked.append("new " + HostKeys.fingerprint(key)); return true }
+                asked.append("changed"); return false
+            }
+            HostKeyValidator.forget(host: s.host, port: s.port)
+        }
 
         // Connect (and for S3, make the test bucket).
         do {
@@ -54,6 +85,7 @@ enum RemoteSelfTest {
         } catch {
             check(false, "Test Connection: \(error.localizedDescription)"); return
         }
+        if s.kind == .sftp { await checkHostKeys(s, password: password, asked: { asked }) }
         if s.kind == .s3, !base.isEmpty {
             let buckets = (try? await RemoteManager.shared.run(sid) { try await $0.list("/") }) ?? []
             if !buckets.contains(where: { "/" + $0.name == base }) {

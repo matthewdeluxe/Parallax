@@ -67,7 +67,7 @@ Parallax checks GitHub for a new release once a day and offers to install it. Tu
 - Transfer queue with speed, time left, pause, resume, cancel and retry
 - Open or edit a remote file and every save is uploaded back automatically. If someone changed it on the server meanwhile, your edits are saved next to it as “name (my edits)” instead of overwriting theirs
 - Synchronize Folders, one way or two way, with a preview of every new, changed and deleted item (see below)
-- S3 links that expire after an hour, a day or a week; SFTP key sign-in (Ed25519, RSA); host keys are checked on every connection
+- S3 links that expire after an hour, a day or a week; SFTP key sign-in (Ed25519, RSA); host keys are checked on every connection: a new server shows its key fingerprint to confirm (or is trusted silently if `~/.ssh/known_hosts` lists it, hashed entries included), and a changed key asks again with a warning
 
 <br clear="right">
 

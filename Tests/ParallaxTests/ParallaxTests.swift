@@ -441,3 +441,64 @@ private final class HostileServer: RemoteFileSystem, @unchecked Sendable {
         #expect(SFTPFileSystem.sibling("/a.txt", suffix: ".parallax-old") == "/.a.txt.parallax-old")
     }
 }
+
+// MARK: - SSH host keys
+
+@Suite struct HostKeyTests {
+    static let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+    static let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g"
+
+    @Test func fingerprintMatchesOpenSSH() {
+        #expect(HostKeys.fingerprint(Self.key + " me@host") == "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA")
+        #expect(HostKeys.typeName(Self.key) == "ED25519")
+        #expect(HostKeys.normalize(Self.key + "  comment here") == Self.key)
+    }
+
+    @Test func plainAndPortEntries() {
+        let text = """
+        # comment
+        files.example.com,10.0.0.5 \(Self.key) admin@files
+        [files.example.com]:2222 \(Self.other)
+        """
+        #expect(HostKeys.lookup(text, host: "Files.Example.com", port: 22, key: Self.key) == .trusted)
+        #expect(HostKeys.lookup(text, host: "10.0.0.5", port: 22, key: Self.key) == .trusted)
+        #expect(HostKeys.lookup(text, host: "files.example.com", port: 2222, key: Self.other) == .trusted)
+        #expect(HostKeys.lookup(text, host: "files.example.com", port: 2222, key: Self.key) == .changed(old: Self.other))
+        #expect(HostKeys.lookup(text, host: "files.example.com", port: 2200, key: Self.key) == .unknown)
+        #expect(HostKeys.lookup(text, host: "elsewhere.example.com", port: 22, key: Self.key) == .unknown)
+    }
+
+    @Test func hashedEntries() {
+        let text = """
+        |1|MDEyMzQ1Njc4OWFiY2RlZmdoaWo=|dlZy1BhhmqCymzNE9N/Y+JvpDAQ= \(Self.key)
+        |1|MDEyMzQ1Njc4OWFiY2RlZmdoaWo=|uusxunoQboTaL8sDyBW5ozrEtS8= \(Self.key)
+        """
+        #expect(HostKeys.lookup(text, host: "files.example.com", port: 22, key: Self.key) == .trusted)
+        #expect(HostKeys.lookup(text, host: "files.example.com", port: 2222, key: Self.key) == .trusted)
+        #expect(HostKeys.lookup(text, host: "files.example.com", port: 22, key: Self.other) == .changed(old: Self.key))
+        #expect(HostKeys.lookup(text, host: "other.example.com", port: 22, key: Self.key) == .unknown)
+    }
+
+    @Test func wildcardsNegationAndMarkers() {
+        let text = """
+        *.example.com,!secret.example.com \(Self.key)
+        @revoked * \(Self.other)
+        @cert-authority *.example.com \(Self.other)
+        """
+        #expect(HostKeys.lookup(text, host: "a.example.com", port: 22, key: Self.key) == .trusted)
+        #expect(HostKeys.lookup(text, host: "secret.example.com", port: 22, key: Self.key) == .unknown)
+        #expect(HostKeys.lookup(text, host: "a.example.com", port: 22, key: Self.other) == .revoked)
+        #expect(HostKeys.glob("files?.ex*.com", "files1.example.com"))
+        #expect(!HostKeys.glob("files?.ex*.com", "files12.example.org"))
+    }
+
+    @Test func savedKeysAreKeptPerHostAndPort() {
+        let host = "px-test-\(UUID().uuidString.prefix(6)).invalid"
+        defer { HostKeys.save(nil, host: host, port: 22); HostKeys.save(nil, host: host, port: 2222) }
+        HostKeys.save(Self.key + " comment", host: host, port: 22)
+        #expect(HostKeys.saved(host.uppercased(), 22) == Self.key)
+        #expect(HostKeys.saved(host, 2222) == nil)
+        HostKeyValidator.forget(host: host, port: 22)
+        #expect(HostKeys.saved(host, 22) == nil)
+    }
+}
