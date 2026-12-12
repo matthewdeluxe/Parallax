@@ -417,15 +417,21 @@ final class AppModel {
             }
             await MainActor.run {
                 guard let self else { return }
-                if !result.done.isEmpty {
+                if !result.done.isEmpty || !result.replaced.isEmpty {
+                    // Undo puts back anything that was replaced, after taking away what replaced it.
+                    func withReplaced(_ r: UndoRecord) -> UndoRecord {
+                        result.replaced.isEmpty ? r : .batch([.trashed(result.replaced), r])
+                    }
+                    let n = result.done.count
                     switch kind {
                     case .copy:
-                        let n = result.done.count
                         let same = result.done.allSatisfy { $0.0.deletingLastPathComponent() == dest }
-                        self.recordUndo(.created(result.done.map(\.1)),
-                                        title: same ? "Duplicate \(n == 1 ? "“\(result.done[0].0.lastPathComponent)”" : "\(n) items")"
-                                                    : "Copy \(n == 1 ? "“\(result.done[0].0.lastPathComponent)”" : "\(n) items") to “\(dest.displayName)”")
-                    case .move: self.recordUndo(.moved(result.done.map { (from: $0.0, to: $0.1) }))
+                        let what = n == 1 ? "“\(result.done[0].0.lastPathComponent)”" : "\(n) items"
+                        self.recordUndo(withReplaced(.created(result.done.map(\.1))),
+                                        title: same ? "Duplicate \(what)" : "Copy \(what) to “\(dest.displayName)”")
+                    case .move:
+                        let moved: UndoRecord = .moved(result.done.map { (from: $0.0, to: $0.1) })
+                        self.recordUndo(withReplaced(moved), title: result.replaced.isEmpty ? nil : UndoEntry.describe(moved))
                     }
                 }
                 if let err = result.error {

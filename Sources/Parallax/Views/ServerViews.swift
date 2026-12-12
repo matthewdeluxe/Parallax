@@ -155,7 +155,10 @@ struct ServerEditor: View {
 
     private func save() {
         let s = normalized()
-        ServerStore.shared.save(s, password: password)
+        guard ServerStore.shared.save(s, password: password) else {
+            testResult = (false, "The server was saved, but the Keychain wouldn’t store its password. Check Keychain Access and try again.")
+            return
+        }
         Task { await RemoteManager.shared.disconnect(s.id) }
         onSave(s)
         dismiss()

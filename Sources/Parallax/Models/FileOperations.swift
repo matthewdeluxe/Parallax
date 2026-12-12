@@ -47,32 +47,38 @@ enum UndoRecord {
     case moved([(from: URL, to: URL)])
     case created([URL])
     case trashed([(original: URL, trash: URL)])
+    /// Several steps of one operation, in the order they happened (e.g. replaced items trashed, then the copy).
+    indirect case batch([UndoRecord])
 
     var label: String {
         switch self {
         case .moved(let m): "Move of \(m.count) item\(m.count == 1 ? "" : "s")"
         case .created(let c): "Creation of \(c.count) item\(c.count == 1 ? "" : "s")"
         case .trashed(let t): "Trash of \(t.count) item\(t.count == 1 ? "" : "s")"
+        case .batch(let b): b.last?.label ?? ""
         }
     }
 }
 
 enum FileWorker {
-    /// Performs a copy or move on a background thread, reporting progress.
+    /// Performs a copy or move on a background thread, reporting progress. With `.replace`, each item goes to a
+    /// hidden name first and the existing one is trashed only once that worked; `replaced` lists what was trashed.
     static func transfer(
         _ sources: [URL], to dest: URL, kind: TransferKind, policy: ConflictPolicy,
         cancel: CancelFlag,
         progress: @escaping @Sendable (Double, String) -> Void
-    ) -> (done: [(URL, URL)], error: String?) {
+    ) -> (done: [(URL, URL)], replaced: [(original: URL, trash: URL)], error: String?) {
         let fm = FileManager.default
-        let total = Double(FolderSizer.logicalSize(of: sources))
+        let total = max(Double(FolderSizer.logicalSize(of: sources)), 1)
         var completed: Double = 0
         var done: [(URL, URL)] = []
+        var replaced: [(original: URL, trash: URL)] = []
         for src in sources {
             if cancel.isCancelled { break }
             let itemSize = Double(FolderSizer.logicalSize(of: [src]))
             progress(completed / total, src.lastPathComponent)
             var target = dest.appendingPathComponent(src.lastPathComponent)
+            var replacing = false
             let sameFolder = src.deletingLastPathComponent().standardizedFileURL == dest.standardizedFileURL
             if sameFolder {
                 if kind == .move { continue }
@@ -81,26 +87,39 @@ enum FileWorker {
                 switch policy {
                 case .skip: completed += itemSize; continue
                 case .keepBoth: target = Naming.uniqueURL(for: target)
-                case .replace:
-                    do { try fm.trashItem(at: target, resultingItemURL: nil) } catch {
-                        return (done, "Couldn’t replace “\(target.lastPathComponent)”: \(error.localizedDescription)")
-                    }
+                case .replace: replacing = true
                 }
             }
+            let staging = replacing ? dest.appendingPathComponent(".parallax-\(UUID().uuidString)") : target
             do {
                 if kind == .copy {
-                    try fm.copyItem(at: src, to: target)
+                    try fm.copyItem(at: src, to: staging)
                 } else {
-                    try fm.moveItem(at: src, to: target)
+                    try fm.moveItem(at: src, to: staging)
                 }
-                done.append((src, target))
             } catch {
-                return (done, error.localizedDescription)
+                try? fm.removeItem(at: staging)
+                return (done, replaced, error.localizedDescription)
             }
+            if replacing {
+                var res: NSURL?
+                do {
+                    try fm.trashItem(at: target, resultingItemURL: &res)
+                } catch {
+                    // Leave everything as it was.
+                    if kind == .move { try? fm.moveItem(at: staging, to: src) } else { try? fm.removeItem(at: staging) }
+                    return (done, replaced, "Couldn’t replace “\(target.lastPathComponent)”: \(error.localizedDescription)")
+                }
+                if let r = res as URL? { replaced.append((target, r)) }
+                do { try fm.moveItem(at: staging, to: target) } catch {
+                    return (done, replaced, "Couldn’t finish replacing “\(target.lastPathComponent)”: \(error.localizedDescription). The old one is in the Trash.")
+                }
+            }
+            done.append((src, target))
             completed += itemSize
             progress(min(completed / total, 1), src.lastPathComponent)
         }
-        return (done, nil)
+        return (done, replaced, nil)
     }
 
     /// Names for zip's command line, relative to the sources' folder and never parseable as options.

@@ -400,3 +400,44 @@ private final class HostileServer: RemoteFileSystem, @unchecked Sendable {
         #expect(names == ["-T", "a.txt"])
     }
 }
+
+// MARK: - Safer overwrites
+
+@Suite struct OverwriteTests {
+    @Test func replaceIsUndoable() throws {
+        let dir = TempDir()
+        let src = dir.write("A/f.txt", "new")
+        dir.write("B/f.txt", "old")
+        let dest = dir.url.appendingPathComponent("B")
+        let result = FileWorker.transfer([src], to: dest, kind: .copy, policy: .replace, cancel: CancelFlag()) { _, _ in }
+        #expect(result.error == nil && result.replaced.count == 1)
+        #expect(dir.read("B/f.txt") == "new")
+        // No staging files left behind.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dest.path) == ["f.txt"])
+
+        let record: UndoRecord = .batch([.trashed(result.replaced), .created(result.done.map(\.1))])
+        let (undone, failed) = AppModel.reverse(record)
+        #expect(failed.isEmpty && dir.read("B/f.txt") == "old")
+        let (redone, _) = AppModel.reverse(try #require(undone))
+        #expect(redone != nil && dir.read("B/f.txt") == "new")
+        try? FileManager.default.removeItem(at: result.replaced[0].trash)
+    }
+
+    @Test func editsGoToASeparateCopyWhenTheServerChanged() {
+        let then = RemoteEntry(name: "a.txt", isDirectory: false, size: 10, modified: Date(timeIntervalSince1970: 1000))
+        var now = then
+        #expect(!RemoteEditWatcher.changed(now, since: then))
+        now.modified = Date(timeIntervalSince1970: 1001)
+        #expect(!RemoteEditWatcher.changed(now, since: then))
+        now.size = 11
+        #expect(RemoteEditWatcher.changed(now, since: then))
+        #expect(RemoteEditWatcher.editsName("notes.txt", taken: []) == "notes (my edits).txt")
+        #expect(RemoteEditWatcher.editsName("notes.txt", taken: ["notes (my edits).txt"]) == "notes (my edits) 2.txt")
+        #expect(RemoteEditWatcher.editsName("Makefile", taken: []) == "Makefile (my edits)")
+    }
+
+    @Test func sftpUploadsGoToAHiddenSibling() {
+        #expect(SFTPFileSystem.sibling("/home/me/a.txt", suffix: ".parallax-part") == "/home/me/.a.txt.parallax-part")
+        #expect(SFTPFileSystem.sibling("/a.txt", suffix: ".parallax-old") == "/.a.txt.parallax-old")
+    }
+}

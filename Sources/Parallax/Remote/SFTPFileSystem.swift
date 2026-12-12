@@ -118,10 +118,13 @@ final class SFTPFileSystem: RemoteFileSystem, @unchecked Sendable {
         }
     }
 
+    /// Writes to a hidden ".name.parallax-part" next to the target and moves it into place only when complete,
+    /// so a failed or cancelled upload never leaves a damaged file where the old one was.
     func upload(_ local: URL, to path: String, control: TransferControl, progress: @escaping ByteProgress) async throws {
+        let part = Self.sibling(path, suffix: ".parallax-part")
         let input = try FileHandle(forReadingFrom: local)
         defer { try? input.close() }
-        let file = try await friendly(path) { try await sftp.openFile(filePath: path, flags: [.write, .create, .truncate]) }
+        let file = try await friendly(path) { try await sftp.openFile(filePath: part, flags: [.write, .create, .truncate]) }
         do {
             var offset: UInt64 = 0
             while let data = try input.read(upToCount: Self.chunk), !data.isEmpty {
@@ -133,8 +136,33 @@ final class SFTPFileSystem: RemoteFileSystem, @unchecked Sendable {
             try await file.close()
         } catch {
             try? await file.close()
+            try? await sftp.remove(at: part)
             throw error
         }
+        try await moveIntoPlace(part, path)
+    }
+
+    /// ".name<suffix>" in the same folder as `path`.
+    static func sibling(_ path: String, suffix: String) -> String {
+        let dir = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
+        return ((dir.isEmpty ? "/" : dir) as NSString).appendingPathComponent("." + name + suffix)
+    }
+
+    /// Renames the finished upload over the target. SFTP v3 servers won't rename onto an existing file, so the old one
+    /// is moved aside first and only removed once the new one is in place; if that fails it goes back.
+    private func moveIntoPlace(_ part: String, _ path: String) async throws {
+        if (try? await sftp.rename(at: part, to: path)) != nil { return }
+        let old = Self.sibling(path, suffix: ".parallax-old")
+        try? await sftp.remove(at: old)
+        do {
+            try await friendly(path) { try await sftp.rename(at: path, to: old) }
+            try await friendly(path) { try await sftp.rename(at: part, to: path) }
+        } catch {
+            try? await sftp.rename(at: old, to: path)
+            try? await sftp.remove(at: part)
+            throw error
+        }
+        try? await sftp.remove(at: old)
     }
 
     func makeDirectory(_ path: String) async throws { try await friendly(path) { try await sftp.createDirectory(atPath: path) } }

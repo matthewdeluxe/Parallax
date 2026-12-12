@@ -232,6 +232,9 @@ extension AppModel {
             try await RemoteManager.shared.run(sid) { try await $0.download(path, to: part, control: control, progress: { progress.add($0) }) }
             try? FileManager.default.removeItem(at: local)
             try FileManager.default.moveItem(at: part, to: local)
+            // Remember the server's copy as it was, so later saves can tell if someone else changed it meanwhile.
+            let state = await RemoteEditWatcher.remoteEntry(sid, path)
+            await MainActor.run { RemoteEditWatcher.shared.noteRemote(local, state) }
             progress.finish(path)
         }
         while job.state.isActive { try? await Task.sleep(for: .milliseconds(120)) }
@@ -312,14 +315,20 @@ extension AppModel {
 // MARK: - Uploading saved edits
 
 /// Watches working copies of remote files and uploads them again whenever they're saved.
+/// If the server's copy changed since it was downloaded (or last uploaded), the edits go to a separate
+/// "(my edits)" copy instead, so neither version is lost.
 @MainActor
 final class RemoteEditWatcher {
     static let shared = RemoteEditWatcher()
 
-    private struct Watched { let remote: URL; var modified: Date; let since: Date }
+    private struct Watched { var remote: URL; var modified: Date; let since: Date }
     private var files: [URL: Watched] = [:]
+    /// The server's copy of each working copy as last seen, by local URL.
+    private var remoteState: [URL: RemoteEntry] = [:]
     private var loop: Task<Void, Never>?
     private weak var model: AppModel?
+
+    func noteRemote(_ local: URL, _ entry: RemoteEntry?) { remoteState[local] = entry }
 
     func watch(local: URL, remote: URL, model: AppModel) {
         self.model = model
@@ -335,26 +344,65 @@ final class RemoteEditWatcher {
         }
     }
 
+    /// The listing entry for a remote file, or nil if it can't be listed.
+    nonisolated static func remoteEntry(_ sid: UUID, _ path: String) async -> RemoteEntry? {
+        let parent = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
+        let list = try? await RemoteManager.shared.run(sid) { try await $0.list(parent.isEmpty ? "/" : parent) }
+        return list?.first { $0.name == name && !$0.isDirectory }
+    }
+
+    /// Whether the server's copy is no longer the one the working copy came from.
+    nonisolated static func changed(_ now: RemoteEntry, since then: RemoteEntry) -> Bool {
+        if now.size != then.size { return true }
+        guard let a = now.modified, let b = then.modified else { return false }
+        return abs(a.timeIntervalSince(b)) > 2
+    }
+
+    /// "notes.txt" → "notes (my edits).txt", numbered if that's taken too.
+    nonisolated static func editsName(_ name: String, taken: Set<String>) -> String {
+        let ext = (name as NSString).pathExtension, base = (name as NSString).deletingPathExtension
+        return Naming.uniqueName(ext.isEmpty ? base + " (my edits)" : base + " (my edits)." + ext, taken: taken)
+    }
+
     private func check() {
         for (local, w) in files {
             // Stop watching after a day.
-            if Date().timeIntervalSince(w.since) > 86_400 { files[local] = nil; continue }
+            if Date().timeIntervalSince(w.since) > 86_400 { files[local] = nil; remoteState[local] = nil; continue }
             guard let m = (try? local.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
                   m > w.modified else { continue }
             files[local]?.modified = m
             guard Pref.bool(Pref.autoUploadEdits), let sid = w.remote.remoteServerID else { continue }
-            let path = w.remote.remotePath, name = local.lastPathComponent
+            let path = w.remote.remotePath, name = local.lastPathComponent, expected = remoteState[local]
+            let parent = w.remote.parentURL
             TransferQueue.shared.add("Uploading changes to \(name)", symbol: "arrow.up.circle") { control, progress in
                 let size = Int64((try? local.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0)
                 progress.setTotals(bytes: size, files: 1)
                 progress.begin(name)
-                try await RemoteManager.shared.run(sid) { try await $0.upload(local, to: path, control: control, progress: { progress.add($0) }) }
-                progress.finish(path)
+                var target = path
+                if let expected, let now = await Self.remoteEntry(sid, path), Self.changed(now, since: expected) {
+                    let taken = Set((try? await RemoteManager.shared.run(sid) { try await $0.list(parent.remotePath) })?.map(\.name) ?? [])
+                    target = parent.child(Self.editsName((path as NSString).lastPathComponent, taken: taken)).remotePath
+                }
+                let to = target
+                try await RemoteManager.shared.run(sid) { try await $0.upload(local, to: to, control: control, progress: { progress.add($0) }) }
+                let after = await Self.remoteEntry(sid, to)
+                await MainActor.run {
+                    let watcher = RemoteEditWatcher.shared
+                    watcher.remoteState[local] = after
+                    if to != path {
+                        // Later saves keep going to the separate copy.
+                        let copy = RemoteURL.make(sid, to)
+                        watcher.files[local]?.remote = copy
+                        watcher.model?.showToast("“\(name)” was changed on the server, so your edits were saved as “\(copy.lastPathComponent)”",
+                                                 symbol: "exclamationmark.triangle.fill")
+                    }
+                }
+                progress.finish(to)
             } onComplete: { [weak self] ok in
                 guard let model = self?.model else { return }
                 if ok {
-                    model.showToast("Saved “\(name)” to \(w.remote.parentURL.displayName)", symbol: "arrow.up.circle.fill")
-                    model.reloadTabs(showing: [w.remote.parentURL])
+                    model.showToast("Saved “\(name)” to \(parent.displayName)", symbol: "arrow.up.circle.fill")
+                    model.reloadTabs(showing: [parent])
                 }
             }
         }
