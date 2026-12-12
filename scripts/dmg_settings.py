@@ -1,5 +1,5 @@
 # dmgbuild settings for Parallax.dmg. scripts/make_dmg.sh passes the app with -D app=PATH.
-# The window and icon positions match Design/DMG/background.png (660×400 points).
+# The icon positions match Design/DMG/background.png (660×400 points).
 import os.path
 
 application = defines["app"]
@@ -13,7 +13,7 @@ hide_extensions = [appname]
 icon = os.path.join(application, "Contents", "Resources", "AppIcon.icns")
 
 background = "Design/DMG/background.png"  # dmgbuild combines it with background@2x.png
-window_rect = ((200, 120), (660, 400))
+window_rect = ((200, 120), (660, 432))  # Finder counts the ~32 pt title bar, so the content area is 660×400
 default_view = "icon-view"
 show_status_bar = False
 show_tab_view = False
