@@ -57,12 +57,13 @@ Parallax checks GitHub for a new release once a day and offers to install it. Tu
 - Finder tags, cut / copy / paste, Open With, Show Package Contents, Compress, Reveal in Finder
 - Sidebar with editable Favorites, volumes with capacity bars and eject, Recents and a folder tree
 
-### Servers: SFTP, WebDAV and S3
+### Servers and cloud drives: SFTP, WebDAV, S3, Dropbox and OneDrive
 
 <img src="docs/screenshots/settings-connections.png" width="440" align="right" alt="Connections settings listing an SFTP, a WebDAV and an S3 server">
 
 - Save SFTP, WebDAV and Amazon S3 servers (or S3-compatible ones such as Cloudflare R2, MinIO, Backblaze B2 and Wasabi). Passwords and keys stay in your Keychain
-- Browse a server in any pane like a local folder; tabs, filter, Flat View and Compare Folders all work
+- Connect your **Dropbox** or **OneDrive** (personal, work or school) without their apps: sign in once in your browser and they appear in the sidebar. Parallax never sees your password; it keeps a sign-in token in your Keychain
+- Browse a server or cloud drive in any pane like a local folder; tabs, filter, Flat View and Compare Folders all work
 - Copy, move, drag and paste between your Mac and a server, or from one server to another
 - Transfer queue with speed, time left, pause, resume, cancel and retry
 - Open or edit a remote file and every save is uploaded back automatically
@@ -156,10 +157,15 @@ Each runs the real app code end to end, prints PASS / FAIL lines and quits:
 | `PARALLAX_TOOLS_SELFTEST=1` | Search, disk usage, treemap layout, duplicates, checksums, linked panes and custom commands |
 | `PARALLAX_POLISH_SELFTEST=1` | Undo and redo history, inline rename, git status (needs git), the text editor and two-way sync |
 | `PARALLAX_REMOTE_SELFTEST="sftp\|host\|port\|user\|pass\|/\|0"` | A full round trip against a server (sftp, webdav or s3) |
+| `PARALLAX_REMOTE_SELFTEST="dropbox\|127.0.0.1\|8790\|-\|test-refresh\|/\|0"` | The same for Dropbox or OneDrive (`onedrive\|…`) against `scripts/fake_cloud.py 8790`. Use `signin` as the secret, with `PARALLAX_OAUTH_AUTOFOLLOW=1 PARALLAX_DROPBOX_APP_KEY=test PARALLAX_ONEDRIVE_CLIENT_ID=test`, to include the sign-in |
 
 ```bash
 PARALLAX_ZIP_SELFTEST=1 .build/debug/Parallax
 ```
+
+### Dropbox and OneDrive app IDs
+
+Signing in to Dropbox and OneDrive needs an app registration with each service. [docs/cloud-apps.md](docs/cloud-apps.md) walks through making them and where the IDs go.
 
 ### Making a release
 

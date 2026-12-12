@@ -94,11 +94,18 @@ struct SidebarView: View {
                     ServerSidebarRow(server: server).tag(server.startURL)
                 }
                 .onMove { ServerStore.shared.move(from: $0, to: $1) }
-                Button { app.addServer() } label: {
+                Menu {
+                    Button("SFTP, WebDAV or S3 Server…") { app.addServer() }
+                    Divider()
+                    Button("Dropbox…") { app.addServer(.dropbox) }
+                    Button("OneDrive…") { app.addServer(.onedrive) }
+                } label: {
                     Label("Add Server…", systemImage: "plus.circle")
                         .foregroundStyle(.secondary)
                 }
+                .menuStyle(.button)
                 .buttonStyle(.plain)
+                .menuIndicator(.hidden)
             } header: {
                 Text("Servers")
             }

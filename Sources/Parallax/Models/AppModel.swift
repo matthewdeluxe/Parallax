@@ -893,6 +893,8 @@ final class AppModel {
         ]
         c += [
             .init(id: "server.add", title: "Add Server…", subtitle: "SFTP, WebDAV or S3", symbol: "network.badge.shield.half.filled") { [unowned self] in addServer() },
+            .init(id: "server.add.dropbox", title: "Connect Dropbox…", subtitle: "Browse your Dropbox in a pane", symbol: RemoteKind.dropbox.symbol) { [unowned self] in addServer(.dropbox) },
+            .init(id: "server.add.onedrive", title: "Connect OneDrive…", subtitle: "Browse your OneDrive in a pane", symbol: RemoteKind.onedrive.symbol) { [unowned self] in addServer(.onedrive) },
             .init(id: "transfers", title: "Show Transfers", symbol: "arrow.up.arrow.down.circle") { TransferQueue.shared.showPanel = true },
             .init(id: "sync", title: "Synchronize Folders…", subtitle: "Make the other pane match this one", symbol: "arrow.triangle.2.circlepath") { [unowned self] in startSync() },
         ]

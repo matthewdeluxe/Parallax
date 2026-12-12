@@ -129,6 +129,9 @@ final class RemoteManager {
             return fs
         }
         guard let server = ServerStore.shared.server(id) else { throw RemoteError.unknownServer }
+        if server.kind.isCloud && (Keychain.get(id) ?? "").isEmpty {
+            throw RemoteError.message("Sign in to \(server.kind.title) first: edit “\(server.displayName)” and click Sign In.")
+        }
         let secret = Keychain.get(id) ?? ""
         status[id] = .connecting
         let task = Task.detached(priority: .userInitiated) { () async throws -> any RemoteFileSystem in
@@ -139,6 +142,8 @@ final class RemoteManager {
                     case .sftp: return try await SFTPFileSystem.connect(server, password: secret)
                     case .webdav: return try await WebDAVFileSystem.connect(server, password: secret)
                     case .s3: return try await S3FileSystem.connect(server, secret: secret)
+                    case .dropbox: return try await DropboxFileSystem.connect(server, refreshToken: secret)
+                    case .onedrive: return try await OneDriveFileSystem.connect(server, refreshToken: secret)
                     }
                 }
                 group.addTask { try await Task.sleep(for: .seconds(25)); return nil }

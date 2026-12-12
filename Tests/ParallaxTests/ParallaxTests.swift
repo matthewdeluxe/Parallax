@@ -343,6 +343,102 @@ final class TempDir {
     }
 }
 
+// MARK: - Cloud
+
+@Suite struct CloudTests {
+    @Test func pkceChallengeMatchesRFC7636() {
+        // The worked example from RFC 7636, appendix B.
+        #expect(CloudAuth.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        let v = CloudAuth.randomString()
+        #expect(v.count >= 43 && !v.contains("=") && !v.contains("+") && !v.contains("/"))
+    }
+
+    @Test func dropboxHeaderEscapesNonASCII() {
+        let h = DropboxFileSystem.headerJSON(["path": "/Fotos/Café 😀.jpg"])
+        #expect(h.unicodeScalars.allSatisfy { $0.isASCII })
+        #expect(h.contains("Caf\\u00e9") && h.contains("\\ud83d\\ude00"))
+        // Still valid JSON that decodes to the original.
+        let back = try? JSONSerialization.jsonObject(with: Data(h.utf8)) as? [String: String]
+        #expect(back?["path"] == "/Fotos/Café 😀.jpg")
+        #expect(DropboxFileSystem.apiPath("/") == "" && DropboxFileSystem.apiPath("/a/b/") == "/a/b")
+    }
+
+    @Test func oneDriveAddressesItemsByPath() {
+        #expect(OneDriveFileSystem.item("/") == "/me/drive/root")
+        #expect(OneDriveFileSystem.item("/", "/children") == "/me/drive/root/children")
+        #expect(OneDriveFileSystem.item("/Docs/a b#1.txt") == "/me/drive/root:/Docs/a%20b%231.txt")
+        #expect(OneDriveFileSystem.item("/Docs", "/children") == "/me/drive/root:/Docs:/children")
+        #expect(OneDriveFileSystem.encode("/100%/ü") == "100%25/%C3%BC")
+    }
+
+    @Test func authorizeURLCarriesPKCE() {
+        var s = RemoteServer()
+        s.kind = .dropbox
+        let u = CloudAuth.authorizeURL(s, challenge: "abc", state: "xyz")
+        let q = Dictionary(uniqueKeysWithValues: URLComponents(url: u, resolvingAgainstBaseURL: false)!.queryItems!.map { ($0.name, $0.value ?? "") })
+        #expect(u.host == "www.dropbox.com")
+        #expect(q["code_challenge"] == "abc" && q["code_challenge_method"] == "S256" && q["state"] == "xyz")
+        #expect(q["token_access_type"] == "offline" && q["redirect_uri"] == CloudApps.redirectURI)
+        s.kind = .onedrive
+        #expect(CloudAuth.authorizeURL(s, challenge: "abc", state: "xyz").host == "login.microsoftonline.com")
+        // Self-test servers send everything to the given host.
+        s.host = "127.0.0.1"; s.port = 8790; s.useTLS = false
+        #expect(CloudEndpoints(s).token.absoluteString == "http://127.0.0.1:8790/token")
+    }
+
+    @Test func formEncodingEscapesReservedCharacters() {
+        let body = String(decoding: CloudAuth.formEncode(["b": "x y&z=1", "a": "1/2"]), as: UTF8.self)
+        #expect(body == "a=1%2F2&b=x%20y%26z%3D1")
+    }
+
+    @Test func loopbackReceiverCatchesTheRedirect() async throws {
+        let port: UInt16 = 47_000 + UInt16.random(in: 0..<900)
+        let receiver = try LoopbackReceiver(port: port)
+        defer { receiver.stop() }
+        try await receiver.start()
+        async let query = receiver.waitForCallback(timeout: 10)
+        let (data, resp) = try await URLSession.shared.data(from: URL(string: "http://localhost:\(port)/oauth?code=c0de&state=s%20t")!)
+        #expect((resp as? HTTPURLResponse)?.statusCode == 200)
+        #expect(String(decoding: data, as: UTF8.self).contains("signed in"))
+        let q = try await query
+        #expect(q["code"] == "c0de" && q["state"] == "s t")
+    }
+
+    @Test func cloudKindsSignInInsteadOfPasswords() {
+        #expect(RemoteKind.dropbox.isCloud && RemoteKind.onedrive.isCloud && !RemoteKind.sftp.isCloud)
+        var s = RemoteServer()
+        s.kind = .dropbox
+        #expect(s.displayName == "Dropbox")
+        #expect(s.publicAddress("/Photos/2026") == "https://www.dropbox.com/home/Photos/2026")
+    }
+}
+
+// MARK: - Cloud upload recovery
+
+@Suite struct CloudRecoveryTests {
+    @Test func oneDriveResumesFromNextExpectedRange() {
+        #expect(OneDriveFileSystem.firstExpected(["26214400-"]) == 26_214_400)
+        #expect(OneDriveFileSystem.firstExpected(["12-55", "77-"]) == 12)
+        #expect(OneDriveFileSystem.firstExpected([]) == nil)
+        #expect(OneDriveFileSystem.isRetryable(503) && OneDriveFileSystem.isRetryable(416) && !OneDriveFileSystem.isRetryable(409))
+        #expect(OneDriveFileSystem.isTransient(URLError(.timedOut)) && !OneDriveFileSystem.isTransient(URLError(.cancelled)))
+    }
+
+    @Test func dropboxCorrectOffsetIsFoundWhereverItIsNested() {
+        let append = Data(#"{"error_summary":"incorrect_offset/","error":{".tag":"incorrect_offset","correct_offset":8388608}}"#.utf8)
+        let finish = Data(#"{"error":{".tag":"lookup_failed","lookup_failed":{".tag":"incorrect_offset","correct_offset":42}}}"#.utf8)
+        #expect(DropboxFileSystem.correctOffset(append) == 8_388_608)
+        #expect(DropboxFileSystem.correctOffset(finish) == 42)
+        #expect(DropboxFileSystem.correctOffset(Data(#"{"error":{".tag":"not_found"}}"#.utf8)) == nil)
+    }
+
+    @Test func retryDelayFollowsRetryAfter() {
+        #expect(CloudSession.retryDelay("7", attempt: 1) == 7)
+        #expect(CloudSession.retryDelay(nil, attempt: 3) == 6)
+        #expect(CloudSession.retryDelay("600", attempt: 1) == 30)
+    }
+}
+
 // MARK: - Untrusted names
 
 /// A server that answers every listing with the same entries, some of them hostile.

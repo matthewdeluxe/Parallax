@@ -286,7 +286,12 @@ extension AppModel {
 
     // MARK: Servers
 
-    func addServer() { serverEditor = ServerEditRequest(server: RemoteServer(), isNew: true) }
+    func addServer(_ kind: RemoteKind = .sftp) {
+        var s = RemoteServer()
+        s.kind = kind
+        s.port = kind.defaultPort
+        serverEditor = ServerEditRequest(server: s, isNew: true)
+    }
     func editServer(_ s: RemoteServer) { serverEditor = ServerEditRequest(server: s, isNew: false) }
 
     func connect(_ s: RemoteServer) { go(to: s.startURL) }
@@ -369,6 +374,8 @@ extension RemoteManager {
         case .sftp: fs = try await SFTPFileSystem.connect(s, password: secret)
         case .webdav: fs = try await WebDAVFileSystem.connect(s, password: secret)
         case .s3: fs = try await S3FileSystem.connect(s, secret: secret)
+        case .dropbox: fs = try await DropboxFileSystem.connect(s, refreshToken: secret)
+        case .onedrive: fs = try await OneDriveFileSystem.connect(s, refreshToken: secret)
         }
         if s.kind == .sftp { _ = try await fs.list(s.initialPath) }
         await fs.close()
