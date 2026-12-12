@@ -502,3 +502,78 @@ private final class HostileServer: RemoteFileSystem, @unchecked Sendable {
         #expect(HostKeys.saved(host, 22) == nil)
     }
 }
+
+// MARK: - Zip rewrites keep entry details
+
+@Suite struct ZipPreservationTests {
+    private func run(_ tool: String, _ args: [String], in dir: URL) throws -> (status: Int32, output: String) {
+        let p = Process(), pipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        p.currentDirectoryURL = dir
+        p.standardOutput = pipe; p.standardError = pipe
+        try p.run()
+        let out = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: out, as: UTF8.self))
+    }
+
+    /// Info-ZIP's ZipCrypto entries use a data descriptor and a time-based password check;
+    /// after Parallax rewrites the archive they must still decrypt.
+    @Test func passwordProtectedEntriesSurviveARewrite() async throws {
+        let dir = TempDir()
+        dir.write("keep.txt", String(repeating: "secret notes\n", count: 400))
+        dir.write("drop.txt", "remove me")
+        let zip = dir.url.appendingPathComponent("enc.zip")
+        #expect(try run("/usr/bin/zip", ["-q", "-P", "pw123", "enc.zip", "keep.txt", "drop.txt"], in: dir.url).status == 0)
+        let before = try #require(try ZipReader.read(zip).entries.first { $0.name == "keep.txt" })
+        #expect(before.isEncrypted)
+
+        let fs = try ZipFileSystem(zip)
+        try await fs.delete("/drop.txt", isDirectory: false)   // forces a full rewrite
+        let after = try ZipReader.read(zip).entries
+        #expect(after.map(\.name) == ["keep.txt"])
+        #expect(after[0].flags & ZipEntry.keptFlags == before.flags & ZipEntry.keptFlags)
+        #expect(after[0].dosStamp == before.dosStamp)
+
+        let test = try run("/usr/bin/unzip", ["-P", "pw123", "-t", "enc.zip"], in: dir.url)
+        #expect(test.status == 0, "\(test.output)")
+        #expect(test.output.contains("No errors"), "\(test.output)")
+    }
+
+    /// Entries Parallax can't read itself (here a fake AES one, method 99) keep their extra fields and bytes.
+    @Test func unknownExtraFieldsAndMethodsAreKept() async throws {
+        let dir = TempDir()
+        let zip = dir.url.appendingPathComponent("aes.zip")
+        FileManager.default.createFile(atPath: zip.path, contents: nil)
+        let payload = Data((0..<300).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        var aes = ByteWriter()
+        aes.u16(0x9901); aes.u16(7); aes.u16(2); aes.append(Array("AE".utf8)); aes.append([3]); aes.u16(8)
+        let when = Date(timeIntervalSince1970: 1_700_000_000)
+        do {
+            let h = try FileHandle(forWritingTo: zip)
+            var a = try ZipWriter.writeLocal(h, name: "vault.bin", method: 99, crc: 0, compressedSize: UInt64(payload.count),
+                                             size: 1000, modified: when, mode: nil, flags: 1, keep: aes.bytes, centralExtra: aes.bytes)
+            try h.write(contentsOf: payload)
+            let b = try ZipWriter.writeLocal(h, name: "other.txt", method: 0, crc: CRC32.update(0, Data("hi".utf8)),
+                                             compressedSize: 2, size: 2, modified: when, mode: nil)
+            try h.write(contentsOf: Data("hi".utf8))
+            a.extra = aes.bytes
+            try ZipWriter.writeCentral(h, [a, b])
+            try h.close()
+        }
+        let fs = try ZipFileSystem(zip)
+        try await fs.rename("/other.txt", to: "/renamed.txt")
+        let entries = try ZipReader.read(zip).entries
+        let v = try #require(entries.first { $0.name == "vault.bin" })
+        #expect(v.method == 99 && v.isEncrypted && v.size == 1000)
+        #expect(v.extra == aes.bytes)
+        #expect(entries.contains { $0.name == "renamed.txt" })
+        let h = try FileHandle(forReadingFrom: zip)
+        defer { try? h.close() }
+        let local = try ZipReader.localHeader(h, v, archiveName: "aes.zip")
+        #expect(local.extra == aes.bytes)
+        try h.seek(toOffset: local.dataStart)
+        #expect(try h.read(upToCount: payload.count) == payload)
+    }
+}

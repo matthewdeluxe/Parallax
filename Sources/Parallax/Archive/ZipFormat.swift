@@ -13,9 +13,19 @@ struct ZipEntry: Sendable {
     var localOffset: UInt64
     var modified: Date
     var unixMode: UInt16?
+    /// Extra fields Parallax doesn't rewrite itself (AES 0x9901, NTFS times, …), kept verbatim.
+    var extra: [UInt8] = []
+    /// The original DOS time (low 16 bits) and date (high 16 bits). Kept because ZipCrypto's password
+    /// check byte can come from the time, so recomputing it from `modified` would break the password.
+    var dosStamp: UInt32?
 
     var isDirectory: Bool { name.hasSuffix("/") }
     var isEncrypted: Bool { flags & 1 != 0 }
+    /// Data descriptor after the data (general purpose bit 3).
+    var hasDescriptor: Bool { flags & 8 != 0 }
+
+    /// Flags carried over when an entry is rewritten: encryption, deflate options, descriptor, strong encryption.
+    static let keptFlags: UInt16 = 0x004F
 }
 
 enum ZipError: LocalizedError {
@@ -247,7 +257,8 @@ enum ZipReader {
             guard !entryName.isEmpty, entryName != "/" else { continue }
             let mode: UInt16? = madeBy >> 8 == 3 ? UInt16(external >> 16) : nil
             entries.append(ZipEntry(name: entryName, method: method, flags: flags, crc: crc, compressedSize: comp, size: size,
-                                    localOffset: offset, modified: modified, unixMode: mode == 0 ? nil : mode))
+                                    localOffset: offset, modified: modified, unixMode: mode == 0 ? nil : mode,
+                                    extra: keptExtras(extra), dosStamp: UInt32(time) | UInt32(date) << 16))
         }
         return Directory(entries: entries, centralOffset: cdOffset)
     }
@@ -267,14 +278,35 @@ enum ZipReader {
         return parts.joined(separator: "/") + (isDir ? "/" : "")
     }
 
+    /// Every extra field except zip64 sizes (0x0001) and the Unix timestamp (0x5455), which the writer makes itself.
+    static func keptExtras(_ extra: [UInt8]) -> [UInt8] {
+        var x = ByteReader(extra), out: [UInt8] = []
+        while x.remaining >= 4 {
+            let start = x.pos
+            let tag = x.u16(), len = Int(x.u16())
+            guard len <= x.remaining else { break }
+            _ = x.take(len)
+            if tag != 0x0001 && tag != 0x5455 { out += extra[start..<x.pos] }
+        }
+        return out
+    }
+
     /// Offset of an entry's compressed bytes (after its local header).
     static func dataOffset(_ h: FileHandle, _ e: ZipEntry, archiveName: String) throws -> UInt64 {
+        try localHeader(h, e, archiveName: archiveName).dataStart
+    }
+
+    /// Where the entry's data starts, and the local header's extra fields worth keeping.
+    static func localHeader(_ h: FileHandle, _ e: ZipEntry, archiveName: String) throws -> (dataStart: UInt64, extra: [UInt8]) {
         try h.seek(toOffset: e.localOffset)
         var r = ByteReader([UInt8](try h.read(upToCount: 30) ?? Data()))
         guard r.remaining == 30, r.u32() == localSig else { throw ZipError.corrupt(archiveName) }
         r.pos = 26
-        let n = UInt64(r.u16()), x = UInt64(r.u16())
-        return e.localOffset + 30 + n + x
+        let n = UInt64(r.u16()), x = Int(r.u16())
+        try h.seek(toOffset: e.localOffset + 30 + n)
+        let extra = [UInt8](try h.read(upToCount: x) ?? Data())
+        guard extra.count == x else { throw ZipError.corrupt(archiveName) }
+        return (e.localOffset + 30 + n + UInt64(x), keptExtras(extra))
     }
 
     /// Streams an entry's uncompressed bytes to `emit`, verifying the CRC.
@@ -361,33 +393,54 @@ enum ZipWriter {
         return w.bytes
     }
 
+    /// The DOS time and date to write: the original ones when an entry is copied, otherwise from `modified`.
+    private static func dos(_ stamp: UInt32?, _ modified: Date) -> (time: UInt16, date: UInt16) {
+        if let stamp { return (UInt16(stamp & 0xFFFF), UInt16(stamp >> 16)) }
+        return DOSTime.encode(modified)
+    }
+
     /// Writes a local header; returns the entry as it will appear in the central directory.
+    /// `flags`, `keep` (local extras) and `dosStamp` carry an existing entry's details over unchanged.
+    /// With the descriptor flag the sizes go in a data descriptor; call `writeDescriptor` after the data.
     static func writeLocal(_ h: FileHandle, name: String, method: UInt16, crc: UInt32, compressedSize: UInt64, size: UInt64,
-                           modified: Date, mode: UInt16?) throws -> ZipEntry {
+                           modified: Date, mode: UInt16?, flags: UInt16 = 0, keep: [UInt8] = [], centralExtra: [UInt8] = [],
+                           dosStamp: UInt32? = nil) throws -> ZipEntry {
         let offset = try h.offset()
         let nameBytes = Array(name.utf8)
+        let flags = flags & ZipEntry.keptFlags | 0x800   // UTF-8 names
+        let descriptor = flags & 8 != 0
         let big = size >= 0xFFFF_FFFF || compressedSize >= 0xFFFF_FFFF
         var extra = timestampExtra(modified)
         if big {
             var z = ByteWriter()
-            z.u16(0x0001); z.u16(16); z.u64(size); z.u64(compressedSize)
+            z.u16(0x0001); z.u16(16); z.u64(descriptor ? 0 : size); z.u64(descriptor ? 0 : compressedSize)
             extra += z.bytes
         }
-        let dos = DOSTime.encode(modified)
+        if extra.count + keep.count <= 0xFFFF { extra += keep }
+        let d = dos(dosStamp, modified)
         var w = ByteWriter()
         w.u32(ZipReader.localSig)
         w.u16(big ? 45 : 20)
-        w.u16(0x800)              // UTF-8 names
+        w.u16(flags)
         w.u16(method)
-        w.u16(dos.time); w.u16(dos.date)
-        w.u32(crc)
-        w.u32(big ? 0xFFFF_FFFF : UInt32(compressedSize))
-        w.u32(big ? 0xFFFF_FFFF : UInt32(size))
+        w.u16(d.time); w.u16(d.date)
+        w.u32(descriptor ? 0 : crc)
+        w.u32(big ? 0xFFFF_FFFF : descriptor ? 0 : UInt32(compressedSize))
+        w.u32(big ? 0xFFFF_FFFF : descriptor ? 0 : UInt32(size))
         w.u16(UInt16(nameBytes.count)); w.u16(UInt16(extra.count))
         w.append(nameBytes); w.append(extra)
         try h.write(contentsOf: Data(w.bytes))
-        return ZipEntry(name: name, method: method, flags: 0x800, crc: crc, compressedSize: compressedSize, size: size,
-                        localOffset: offset, modified: modified, unixMode: mode)
+        return ZipEntry(name: name, method: method, flags: flags, crc: crc, compressedSize: compressedSize, size: size,
+                        localOffset: offset, modified: modified, unixMode: mode, extra: centralExtra, dosStamp: dosStamp)
+    }
+
+    /// The data descriptor that follows an entry's data when it has the descriptor flag.
+    static func writeDescriptor(_ h: FileHandle, _ e: ZipEntry) throws {
+        var w = ByteWriter()
+        w.u32(0x0807_4B50); w.u32(e.crc)
+        if e.size >= 0xFFFF_FFFF || e.compressedSize >= 0xFFFF_FFFF { w.u64(e.compressedSize); w.u64(e.size) }
+        else { w.u32(UInt32(e.compressedSize)); w.u32(UInt32(e.size)) }
+        try h.write(contentsOf: Data(w.bytes))
     }
 
     /// Writes the central directory and end records for `entries`, starting at the handle's current offset.
@@ -405,14 +458,15 @@ enum ZipWriter {
                 var head = ByteWriter(); head.u16(0x0001); head.u16(UInt16(z.bytes.count))
                 extra += head.bytes + z.bytes
             }
-            let dos = DOSTime.encode(e.modified)
+            if extra.count + e.extra.count <= 0xFFFF { extra += e.extra }
+            let d = dos(e.dosStamp, e.modified)
             let mode = e.unixMode ?? (e.isDirectory ? 0o040755 : 0o100644)
             w.u32(ZipReader.centralSig)
             w.u16(madeBy)
             w.u16(z.bytes.isEmpty ? 20 : 45)
-            w.u16(0x800)
+            w.u16(e.flags & ZipEntry.keptFlags | 0x800)
             w.u16(e.method)
-            w.u16(dos.time); w.u16(dos.date)
+            w.u16(d.time); w.u16(d.date)
             w.u32(e.crc)
             w.u32(e.compressedSize >= 0xFFFF_FFFF ? 0xFFFF_FFFF : UInt32(e.compressedSize))
             w.u32(e.size >= 0xFFFF_FFFF ? 0xFFFF_FFFF : UInt32(e.size))
