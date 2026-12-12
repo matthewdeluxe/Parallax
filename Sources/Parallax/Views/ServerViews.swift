@@ -262,11 +262,11 @@ struct ConnectionsSettings: View {
             Section("Security") {
                 Toggle("Reopen server tabs when Parallax starts", isOn: $restoreRemote)
                 HStack {
-                    Caption("SFTP servers are trusted the first time you connect; a changed host key blocks the connection.")
+                    Caption("SFTP asks you to check a server’s key fingerprint the first time, unless ~/.ssh/known_hosts already lists it. A changed key always asks again.")
                     Spacer()
                     Button("Forget Host Keys") {
-                        UserDefaults.standard.removeObject(forKey: TrustOnFirstUse.defaultsKey)
-                        message = "Host keys forgotten. Each server will be trusted again on its next connection."
+                        UserDefaults.standard.removeObject(forKey: HostKeys.defaultsKey)
+                        message = "Host keys forgotten. Each server asks again on its next connection, unless known_hosts lists it."
                     }
                 }
                 if let message { Caption(message) }
