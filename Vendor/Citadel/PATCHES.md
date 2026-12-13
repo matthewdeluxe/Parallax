@@ -14,4 +14,7 @@ Only the library sources are included; the example server and tests are left out
    packet encryptor, `writeSSHString(String)`, `writeCompositeSSHString` and the SFTP serializer now call
    `reserveCapacity(minimumWritableBytes:)` first.
 
+3. **Uses the vendored swift-nio-ssh** (`../swift-nio-ssh`) instead of the fork's URL, so both packages
+   share the patched copy.
+
 Drop this copy and go back to the upstream package once the fix is released there.

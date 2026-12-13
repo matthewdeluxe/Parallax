@@ -8,7 +8,8 @@ let package = Package(
         // SFTP over SSH.
         // Patched copy of Citadel (see Vendor/Citadel/PATCHES.md).
         .package(path: "Vendor/Citadel"),
-        .package(url: "https://github.com/Wellz26/swift-nio-ssh.git", "0.3.4"..<"0.4.0"),
+        // Patched copy of the swift-nio-ssh fork Citadel uses (see Vendor/swift-nio-ssh/PATCHES.md).
+        .package(path: "Vendor/swift-nio-ssh"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.81.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.12.3"),
         // Embedded terminal for the terminal drawer.

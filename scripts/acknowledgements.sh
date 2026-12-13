@@ -10,9 +10,9 @@ OUT=Acknowledgements.md
   echo "Parallax is MIT-licensed (see LICENSE). It includes the following open-source software."
   echo
   apache=()
-  for d in Vendor/Citadel .build/checkouts/*(/); do
+  for d in Vendor/*(/) .build/checkouts/*(/); do
     name=${d:t}
-    [[ $name == Citadel && $d == .build/* ]] && continue   # the vendored copy is the one shipped
+    [[ $d == .build/* && -d Vendor/$name ]] && continue    # the vendored copy is the one shipped
     [[ $name == swift-argument-parser ]] && continue        # build tool only
     lic=( $d/(LICENSE|COPYING)*(N.) ); lic=${lic[1]:-}
     [[ -z $lic ]] && continue
