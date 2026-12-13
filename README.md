@@ -140,9 +140,10 @@ Works with Xcode or just the Command Line Tools (Swift 6). With Command Line Too
 ```bash
 scripts/test.sh       # unit tests (Swift Testing)
 scripts/selftest.sh   # end-to-end self-tests in the real app
+scripts/server_selftest.sh   # the server round trip against local SFTP, WebDAV and S3 servers (Python 3.10+)
 ```
 
-Every push and pull request runs both on GitHub Actions and builds the app.
+Every push and pull request runs all three on GitHub Actions and builds the app. The local servers are real implementations (asyncssh, WsgiDAV and moto, pinned in `scripts/fakes-requirements.txt`), so no accounts are needed.
 
 ### Developer self-tests
 

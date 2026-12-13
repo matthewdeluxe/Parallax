@@ -29,6 +29,9 @@ jobs:
       - name: Self-tests
         timeout-minutes: 10
         run: scripts/selftest.sh
+      - name: Server self-tests (SFTP, WebDAV, S3)
+        timeout-minutes: 10
+        run: scripts/server_selftest.sh
       - name: App
         run: ADHOC=1 ./build.sh
       - name: Package

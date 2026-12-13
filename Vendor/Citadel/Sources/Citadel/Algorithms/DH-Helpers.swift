@@ -261,6 +261,7 @@ extension ByteBuffer {
     mutating func writeCompositeSSHString(_ compositeFunction: (inout ByteBuffer) throws -> Int) rethrows -> Int {
         // Reserve 4 bytes for the length.
         let originalWriterIndex = self.writerIndex
+        self.reserveCapacity(minimumWritableBytes: 4)
         self.moveWriterIndex(forwardBy: 4)
         
         var writtenLength: Int

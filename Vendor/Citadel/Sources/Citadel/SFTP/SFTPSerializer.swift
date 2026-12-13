@@ -5,6 +5,7 @@ final class SFTPMessageSerializer: MessageToByteEncoder {
     
     func encode(data: SFTPMessage, out: inout ByteBuffer) throws {
         let lengthIndex = out.writerIndex
+        out.reserveCapacity(minimumWritableBytes: 4)
         out.moveWriterIndex(forwardBy: 4)
         
         switch data {
