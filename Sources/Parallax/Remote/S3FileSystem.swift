@@ -251,7 +251,20 @@ final class S3FileSystem: RemoteFileSystem, @unchecked Sendable {
 
     private func copyObject(_ sb: String, _ sk: String, _ db: String, _ dk: String) async throws {
         let source = "/" + Self.uriEncode(sb, slash: true) + "/" + Self.uriEncode(sk, slash: false)
-        try await perform(signed("PUT", bucket: db, key: dk, headers: ["x-amz-copy-source": source]))
+        let data = try await perform(signed("PUT", bucket: db, key: dk, headers: ["x-amz-copy-source": source]))
+        if let failure = Self.copyFailure(data, name: (sk as NSString).lastPathComponent) { throw failure }
+    }
+
+    /// CopyObject can answer 200 OK and still fail: S3 reports errors that happen during the copy in the body.
+    /// Rename deletes the original afterwards, so anything but a CopyObjectResult counts as a failure.
+    static func copyFailure(_ body: Data, name: String) -> RemoteError? {
+        if let err = S3XML.parse(body, records: ["Error"]).records.first {
+            return .message("Couldn’t copy “\(name)”: \(err["Message"] ?? err["Code"] ?? "the server reported an error"). The original was kept.")
+        }
+        if S3XML.parse(body, records: ["CopyObjectResult"]).records.isEmpty {
+            return .message("The server didn’t confirm the copy of “\(name)”, so the original was kept.")
+        }
+        return nil
     }
 
     func close() async { http.invalidate() }
