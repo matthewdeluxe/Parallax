@@ -648,7 +648,7 @@ final class AppModel {
     func toggleTerminal() {
         withAnimation(.snappy(duration: 0.22)) { showTerminal.toggle() }
         if showTerminal {
-            DispatchQueue.main.async { TerminalSession.shared.view.window?.makeFirstResponder(TerminalSession.shared.view) }
+            TerminalSession.shared.focus()
         } else if let w = mainWindow, TerminalSession.shared.hasFocus {
             w.makeFirstResponder(nil)
         }

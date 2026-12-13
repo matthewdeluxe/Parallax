@@ -109,7 +109,7 @@ extension AppModel {
         DispatchQueue.main.asyncAfter(deadline: .now() + (fresh ? 0.8 : 0.05)) {
             if term.isBusy { self.showToast("The terminal is busy. Try again when the command finishes.", symbol: "terminal"); return }
             term.send("\u{15}cd -- \(q(folder.path)) && \(line)\r")
-            term.view.window?.makeFirstResponder(term.view)
+            term.focus()
         }
     }
 
