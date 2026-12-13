@@ -604,3 +604,45 @@ private final class HostileServer: RemoteFileSystem, @unchecked Sendable {
         #expect(S3FileSystem.copyFailure(body, name: "a") == nil)
     }
 }
+
+// MARK: - Copy progress
+
+@Suite struct CopyProgressTests {
+    @Test func copiesTreesLikeFinder() throws {
+        let dir = TempDir()
+        dir.write("Src/a.txt", "alpha")
+        dir.write("Src/sub/b.txt", String(repeating: "b", count: 10_000))
+        let src = dir.url.appendingPathComponent("Src")
+        try FileManager.default.createSymbolicLink(atPath: src.appendingPathComponent("link").path, withDestinationPath: "a.txt")
+        _ = "tagged".withCString { v in setxattr(src.appendingPathComponent("a.txt").path, "com.parallax.test", v, 6, 0, 0) }
+        let dst = dir.url.appendingPathComponent("Copy")
+        var reports: [Int64] = []
+        try FileWorker.copyItem(src, to: dst, clone: false, cancel: CancelFlag()) { reports.append($0) }
+        let fm = FileManager.default
+        #expect(try String(contentsOf: dst.appendingPathComponent("a.txt"), encoding: .utf8) == "alpha")
+        #expect(try Data(contentsOf: dst.appendingPathComponent("sub/b.txt")).count == 10_000)
+        #expect(try fm.destinationOfSymbolicLink(atPath: dst.appendingPathComponent("link").path) == "a.txt")
+        var buf = [CChar](repeating: 0, count: 16)
+        #expect(getxattr(dst.appendingPathComponent("a.txt").path, "com.parallax.test", &buf, 16, 0, 0) == 6)
+        #expect(reports == reports.sorted())
+        #expect(throws: (any Error).self) { try FileWorker.copyItem(src, to: dst, cancel: CancelFlag()) { _ in } }
+    }
+
+    @Test func cancelStopsABigCopyAndCleansUp() throws {
+        let dir = TempDir()
+        let big = dir.url.appendingPathComponent("big.bin")
+        FileManager.default.createFile(atPath: big.path, contents: nil)
+        let h = try FileHandle(forWritingTo: big)
+        let chunk = Data(count: 1 << 20)
+        for _ in 0..<200 { h.write(chunk) }
+        try h.close()
+        let dst = dir.url.appendingPathComponent("copy.bin")
+        let flag = CancelFlag()
+        var seen: Int64 = 0
+        #expect(throws: CancellationError.self) {
+            try FileWorker.copyItem(big, to: dst, clone: false, cancel: flag) { seen = $0; flag.cancel() }
+        }
+        #expect(seen > 0 && seen < 200 << 20, "progress before the cancel landed: \(seen)")
+        #expect(!FileManager.default.fileExists(atPath: dst.path))
+    }
+}
