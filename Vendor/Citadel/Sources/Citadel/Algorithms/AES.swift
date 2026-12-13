@@ -286,6 +286,7 @@ public final class AES128CTR: NIOSSHTransportProtection {
         let packetPaddingIndex = outboundBuffer.writerIndex + packetLengthLength
         let packetPaddingLength = MemoryLayout<UInt8>.size
 
+        outboundBuffer.reserveCapacity(minimumWritableBytes: packetLengthLength + packetPaddingLength)
         outboundBuffer.moveWriterIndex(forwardBy: packetLengthLength + packetPaddingLength)
 
         // First, we write the packet.

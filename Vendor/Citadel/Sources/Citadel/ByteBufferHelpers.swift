@@ -120,6 +120,7 @@ extension ByteBuffer {
     
     mutating func writeSSHString(_ string: String) {
         let oldWriterIndex = writerIndex
+        reserveCapacity(minimumWritableBytes: 4)
         moveWriterIndex(forwardBy: 4)
         writeString(string)
         setInteger(UInt32(writerIndex - oldWriterIndex - 4), at: oldWriterIndex)
