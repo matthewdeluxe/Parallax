@@ -122,12 +122,16 @@ enum RemoteSelfTest {
         try? await Task.sleep(for: .milliseconds(30))
         queue.pause(up)
         let pausedAt = up.sink.snapshot.done
+        // WebDAV and S3 send each file in one request, so a request already in flight may still finish:
+        // give it time to land, then require that nothing more moves while paused.
+        try? await Task.sleep(for: .milliseconds(600))
+        let settled = up.sink.snapshot.done
         try? await Task.sleep(for: .milliseconds(600))
         let stillAt = up.sink.snapshot.done
         if up.state == .done || pausedAt >= 3_000_020 {
             print("SKIP  Pause (upload finished before the pause landed — one HTTP request per file)")
         } else {
-            check(up.state == .paused && stillAt - pausedAt < 300_000, "Pause holds the upload (\(pausedAt) → \(stillAt) bytes)")
+            check(up.state == .paused && stillAt == settled, "Pause holds the upload (\(pausedAt) → \(settled) → \(stillAt) bytes)")
         }
         queue.resume(up)
         await waitFor(up)
