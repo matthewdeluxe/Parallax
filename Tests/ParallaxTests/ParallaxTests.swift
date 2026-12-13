@@ -577,3 +577,30 @@ private final class HostileServer: RemoteFileSystem, @unchecked Sendable {
         #expect(try h.read(upToCount: payload.count) == payload)
     }
 }
+
+// MARK: - S3 copy results
+
+@Suite struct S3CopyTests {
+    @Test func errorInsideA200IsAFailure() {
+        let body = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Error><Code>InternalError</Code><Message>We encountered an internal error. Please try again.</Message></Error>
+        """.utf8)
+        let e = S3FileSystem.copyFailure(body, name: "photo.jpg")
+        #expect(e?.errorDescription?.contains("We encountered an internal error") == true)
+        #expect(e?.errorDescription?.contains("photo.jpg") == true)
+    }
+
+    @Test func missingResultIsAFailure() {
+        #expect(S3FileSystem.copyFailure(Data(), name: "a") != nil)
+        #expect(S3FileSystem.copyFailure(Data("<Something/>".utf8), name: "a") != nil)
+    }
+
+    @Test func copyResultIsSuccess() {
+        let body = Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <CopyObjectResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LastModified>2026-12-13T10:00:00.000Z</LastModified><ETag>"9b2cf535f27731c974343645a3985328"</ETag></CopyObjectResult>
+        """.utf8)
+        #expect(S3FileSystem.copyFailure(body, name: "a") == nil)
+    }
+}
