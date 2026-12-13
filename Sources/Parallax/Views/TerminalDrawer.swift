@@ -33,6 +33,14 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         return r === view || r.isDescendant(of: view)
     }
 
+    /// Gives the terminal keyboard focus. Right after the drawer opens SwiftUI may not have put the view in a
+    /// window yet, so this keeps trying for up to two seconds rather than silently doing nothing.
+    func focus(attempts: Int = 40) {
+        if let w = view.window, w.makeFirstResponder(view) { return }
+        guard attempts > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.focus(attempts: attempts - 1) }
+    }
+
     func applyStyle() {
         let size = CGFloat(UserDefaults.standard.double(forKey: Pref.terminalFontSize))
         view.font = NSFont.monospacedSystemFont(ofSize: size > 0 ? size : 12, weight: .regular)
@@ -181,9 +189,7 @@ struct TerminalDrawer: View {
         session.follow(f)
     }
 
-    private func focusTerminal() {
-        DispatchQueue.main.async { session.view.window?.makeFirstResponder(session.view) }
-    }
+    private func focusTerminal() { session.focus() }
 
     /// Drag to resize.
     private var handle: some View {
