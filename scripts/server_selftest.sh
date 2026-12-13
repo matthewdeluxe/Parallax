@@ -42,15 +42,20 @@ typeset -A spec=(
 failed=0
 for kind in ${=SERVERS:-sftp webdav s3}; do
   log=$WORK/$kind.log
-  $VENV/bin/python -W ignore scripts/fake_servers.py $kind ${port[$kind]} $WORK/$kind >$log 2>&1 &
+  PYTHONUNBUFFERED=1 $VENV/bin/python -W ignore scripts/fake_servers.py $kind ${port[$kind]} $WORK/$kind >$log 2>&1 &
   pids+=($!)
-  for _ in {1..60}; do grep -q '^READY' $log && break; sleep 0.5; done
+  # The first start compiles the servers' Python; moto in particular can take a while.
+  for _ in {1..240}; do grep -q '^READY' $log && break; sleep 0.5; done
   if ! grep -q '^READY' $log; then echo "✗ ${(U)kind} (server didn’t start)"; cat $log; failed=1; continue; fi
-  out=$(env PARALLAX_REMOTE_SELFTEST=${spec[$kind]} "$BIN" 2>/dev/null)
+  out=$(env PARALLAX_REMOTE_SELFTEST=${spec[$kind]} "$BIN" 2>$WORK/$kind.app.log)
+  code=$?
   if print -r -- "$out" | grep -q "^ALL PASS"; then
     echo "✓ ${(U)kind}"
   else
-    echo "✗ ${(U)kind}"; print -r -- "$out" | tail -40; failed=1
+    echo "✗ ${(U)kind} (exit $code)"; print -r -- "$out" | tail -40
+    echo "--- app stderr"; tail -40 $WORK/$kind.app.log
+    echo "--- server log"; tail -20 $log
+    failed=1
   fi
   [[ -n ${VERBOSE:-} ]] && print -r -- "$out"
   kill ${pids[-1]} 2>/dev/null
