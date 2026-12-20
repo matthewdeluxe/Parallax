@@ -179,11 +179,18 @@ final class AppModel {
     private func didNavigate(to url: URL, in tab: BrowserTab?) {
         if let tab { followLinked(tab, to: url) }
         guard !url.isRemote, !url.isSearch else { saveSession(); return }
-        recents.removeAll { $0 == url }
-        recents.insert(url, at: 0)
-        if recents.count > 15 { recents.removeLast(recents.count - 15) }
-        UserDefaults.standard.set(recents.map(\.path), forKey: "recents")
+        let updated = Self.updatedRecents(recents, visiting: url)
+        if updated != recents {   // Re-visiting the newest folder must not make the sidebar remove and re-add its row.
+            recents = updated
+            UserDefaults.standard.set(recents.map(\.path), forKey: "recents")
+        }
         saveSession()
+    }
+
+    /// The Recents list after visiting `url`: it goes first, duplicates drop out, and 15 are kept.
+    nonisolated static func updatedRecents(_ list: [URL], visiting url: URL) -> [URL] {
+        guard list.first != url else { return list }
+        return Array(([url] + list.filter { $0 != url }).prefix(15))
     }
 
     func saveSession() {
