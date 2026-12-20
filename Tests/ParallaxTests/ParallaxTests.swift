@@ -646,3 +646,25 @@ private final class HostileServer: RemoteFileSystem, @unchecked Sendable {
         #expect(!FileManager.default.fileExists(atPath: dst.path))
     }
 }
+
+// MARK: - Recents
+
+@Suite struct RecentsTests {
+    private func u(_ n: String) -> URL { URL(fileURLWithPath: "/tmp/\(n)") }
+
+    @Test func newestGoesFirstWithoutDuplicates() {
+        #expect(AppModel.updatedRecents([u("a"), u("b")], visiting: u("c")) == [u("c"), u("a"), u("b")])
+        #expect(AppModel.updatedRecents([u("a"), u("b"), u("c")], visiting: u("c")) == [u("c"), u("a"), u("b")])
+    }
+
+    @Test func revisitingTheNewestChangesNothing() {
+        let list = [u("a"), u("b")]
+        #expect(AppModel.updatedRecents(list, visiting: u("a")) == list)
+    }
+
+    @Test func keepsFifteen() {
+        let list = (0..<15).map { u("f\($0)") }
+        let out = AppModel.updatedRecents(list, visiting: u("new"))
+        #expect(out.count == 15 && out.first == u("new") && !out.contains(u("f14")))
+    }
+}

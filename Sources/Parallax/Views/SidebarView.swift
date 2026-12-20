@@ -128,6 +128,8 @@ struct SidebarView: View {
                         SidebarRow(url: url, symbol: "clock").tag(url)
                     }
                 }
+                // Rows shift every time a folder is visited; animating that left old and new rows' text drawn on top of each other.
+                .transaction { $0.animation = nil }
             }
 
             Section("Folders") {
