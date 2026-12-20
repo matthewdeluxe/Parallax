@@ -48,7 +48,7 @@ Parallax checks GitHub for a new release once a day and offers to install it. Tu
 - Compare Folders, Swap Panes, Same Folder in Other Pane, folder sizes
 
 ### Files
-- Background copy and move with progress, Replace / Keep Both / Skip on conflicts, and cancel
+- Background copy and move with byte-by-byte progress, Replace / Keep Both / Skip on conflicts (Replace is undoable and never loses the old item if something fails), and Cancel that stops in the middle of a big file
 - Rename in place: F2 (or Return in the Finder preset) turns the name into a text field, with the name selected and the extension left alone
 - Undo (⌘Z) and redo (⇧⌘Z) for trash, move, rename, copy, new folder and compress, plus an undo history (⌥⌘Z) to step back to any point
 - Batch rename with a live preview: find and replace (with regex), prefix and suffix, numbering, case
