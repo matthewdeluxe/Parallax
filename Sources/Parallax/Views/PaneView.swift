@@ -146,7 +146,7 @@ struct TabChip: View {
         .onTapGesture { withAnimation(.snappy(duration: 0.15)) { pane.activeTabID = tab.id }; app.activate(pane.side) }
         .onHover { hover = $0 }
         .help(tab.url.abbreviatedPath)
-        .dropDestination(for: URL.self) { urls, _ in app.handleDrop(urls, into: tab.url) }
+        .itemDrop { urls in app.handleDrop(urls, into: tab.url) }
         .contextMenu {
             Button("Duplicate Tab") { pane.newTab(url: tab.url) }
             Button("Open in Other Pane") { app.pane(pane.side == .left ? .right : .left).newTab(url: tab.url) }.disabled(!app.isDual)
@@ -296,7 +296,7 @@ struct Crumb: View {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture { tab.navigate(to: url, select: nil) }
-        .dropDestination(for: URL.self) { urls, _ in app.handleDrop(urls, into: url) } isTargeted: { dropTarget = $0 }
+        .itemDrop(targeted: $dropTarget) { urls in app.handleDrop(urls, into: url) }
         .help(url.path)
     }
 }

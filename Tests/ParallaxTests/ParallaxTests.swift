@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import CryptoKit
+import UniformTypeIdentifiers
 @testable import Parallax
 
 /// A scratch folder that's deleted when the test ends.
@@ -666,5 +667,20 @@ private final class HostileServer: RemoteFileSystem, @unchecked Sendable {
         let list = (0..<15).map { u("f\($0)") }
         let out = AppModel.updatedRecents(list, visiting: u("new"))
         #expect(out.count == 15 && out.first == u("new") && !out.contains(u("f14")))
+    }
+}
+
+@Suite struct DragItemTests {
+    /// A pane's own drop reads the private type, so it doesn't depend on a sandbox extension for the file URL.
+    @Test func providerCarriesTheItemURLForOurOwnDrops() async throws {
+        for url in [URL(fileURLWithPath: "/tmp/a b.txt"), URL(string: "sftp://host/dir/file.txt")!] {
+            let p = DragItems.provider(for: url)
+            #expect(p.hasItemConformingToTypeIdentifier(UTType.parallaxItem.identifier))
+            let data: Data? = await withCheckedContinuation { c in
+                p.loadDataRepresentation(forTypeIdentifier: UTType.parallaxItem.identifier) { d, _ in c.resume(returning: d) }
+            }
+            let back = data.flatMap { String(data: $0, encoding: .utf8) }.flatMap { URL(string: $0) }
+            #expect(back == url)
+        }
     }
 }

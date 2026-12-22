@@ -317,7 +317,7 @@ struct ServerSidebarRow: View {
             case nil: EmptyView()
             }
         }
-        .dropDestination(for: URL.self) { urls, _ in app.handleDrop(urls, into: server.startURL) }
+        .itemDrop { urls in app.handleDrop(urls, into: server.startURL) }
         .contextMenu {
             Button("Open") { app.go(to: server.startURL) }
             Button("Open in New Tab") { app.activePane.newTab(url: server.startURL) }
