@@ -16,6 +16,8 @@
   <a href="#build-from-source">Build</a>
 </p>
 
+Product page: [apps.mjsparadigm.com/parallax](https://apps.mjsparadigm.com/parallax/)
+
 ![Parallax with a website folder in list view on the left and photos in icon view on the right](docs/screenshots/dual-pane.png)
 
 Parallax puts two folders side by side, each with its own tabs, so moving and comparing files takes one keystroke instead of two Finder windows. It browses SFTP, WebDAV and S3 servers and zip archives the same way it browses your disk, and it keeps a terminal one shortcut away.
