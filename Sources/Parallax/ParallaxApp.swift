@@ -14,14 +14,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let active = MainActor.assumeIsolated { TransferQueue.shared.activeJobs.count }
-        guard active > 0 else { return .terminateNow }
+        MainActor.assumeIsolated { confirmQuit() }
+    }
+
+    /// Asks before quitting while files are being copied, moved or transferred.
+    @MainActor private func confirmQuit() -> NSApplication.TerminateReply {
+        let local = AppModel.current?.ops.filter { $0.state == .running } ?? []
+        let transfers = TransferQueue.shared.activeJobs.count
+        let count = local.count + transfers
+        guard count > 0 else { return .terminateNow }
+        let noun = local.isEmpty ? "transfer" : "operation"
         let alert = NSAlert()
-        alert.messageText = "Quit with \(active) transfer\(active == 1 ? "" : "s") in progress?"
-        alert.informativeText = "Unfinished transfers stop when Parallax quits. You can start them again later."
+        alert.messageText = "Quit with \(count) \(noun)\(count == 1 ? "" : "s") in progress?"
+        alert.informativeText = local.isEmpty
+            ? "Unfinished transfers stop when Parallax quits. You can start them again later."
+            : "Quitting cancels what hasn’t finished. Items already copied or moved stay where they are."
         alert.addButton(withTitle: "Keep Running")
         alert.addButton(withTitle: "Quit")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        guard alert.runModal() == .alertSecondButtonReturn else {
+            // Closing the window is one way to get here; bring it back so the progress is visible.
+            DispatchQueue.main.async { AppModel.current?.mainWindow?.makeKeyAndOrderFront(nil) }
+            return .terminateCancel
+        }
+        // Give cancelled work a moment to remove its partial files.
+        local.forEach { $0.cancel() }
+        let deadline = DispatchTime.now() + 10
+        for op in local { _ = op.work.wait(timeout: deadline) }
+        return .terminateNow
     }
 }
 

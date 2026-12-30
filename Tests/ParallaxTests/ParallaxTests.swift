@@ -647,6 +647,137 @@ private final class HostileServer: RemoteFileSystem, @unchecked Sendable {
     }
 }
 
+// MARK: - Moves across volumes and failures
+
+/// A small disk image mounted in a temporary folder, for behaviour that needs a second volume.
+final class ScratchVolume {
+    private let dir = TempDir()
+    private(set) var url: URL
+    private var image: URL { dir.url.appendingPathComponent("v.dmg") }
+
+    init(megabytes: Int) throws {
+        url = dir.url.appendingPathComponent("mnt")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try Self.hdiutil(["create", "-size", "\(megabytes)m", "-fs", "HFS+", "-volname", "pxtest", image.path])
+        try attach()
+    }
+    deinit { try? Self.hdiutil(["detach", "-force", url.path]) }
+
+    func remountReadOnly() throws {
+        try Self.hdiutil(["detach", "-force", url.path])
+        try attach(["-readonly"])
+    }
+
+    private func attach(_ extra: [String] = []) throws {
+        try Self.hdiutil(["attach", "-nobrowse", "-mountpoint", url.path, image.path] + extra)
+    }
+
+    private static func hdiutil(_ args: [String]) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        if p.terminationStatus != 0 { throw CocoaError(.executableLoad) }
+    }
+}
+
+private final class Reports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Double] = []
+    func add(_ v: Double) { lock.withLock { values.append(v) } }
+    var all: [Double] { lock.withLock { values } }
+}
+
+@Suite(.serialized) struct MoveTests {
+    private func bigFile(_ url: URL, megabytes: Int) throws {
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let h = try FileHandle(forWritingTo: url)
+        defer { try? h.close() }
+        for _ in 0..<megabytes { try h.write(contentsOf: Data(count: 1 << 20)) }
+    }
+
+    @Test func movingToAnotherVolumeReportsBytesAndRemovesTheOriginal() throws {
+        let dir = TempDir()
+        let volume = try ScratchVolume(megabytes: 80)
+        defer { withExtendedLifetime(volume) {} }
+        let src = dir.url.appendingPathComponent("big.bin")
+        try bigFile(src, megabytes: 40)
+        #expect(FileWorker.isOnAnotherVolume(src, than: volume.url))
+        #expect(FileWorker.isVolumeRoot(volume.url) && !FileWorker.isVolumeRoot(src))
+        let reports = Reports()
+        let result = FileWorker.transfer([src], to: volume.url, kind: .move, policy: .keepBoth, cancel: CancelFlag()) { p, _ in reports.add(p) }
+        #expect(result.error == nil && result.done.count == 1 && result.copied.isEmpty)
+        #expect(!dir.exists("big.bin"))
+        #expect(FileManager.default.fileExists(atPath: volume.url.appendingPathComponent("big.bin").path))
+        #expect(reports.all.contains { $0 > 0 && $0 < 1 }, "partial progress: \(reports.all)")
+    }
+
+    @Test func cancellingAMoveToAnotherVolumeKeepsTheOriginal() throws {
+        let dir = TempDir()
+        let volume = try ScratchVolume(megabytes: 80)
+        defer { withExtendedLifetime(volume) {} }
+        let src = dir.url.appendingPathComponent("big.bin")
+        try bigFile(src, megabytes: 40)
+        let flag = CancelFlag()
+        let result = FileWorker.transfer([src], to: volume.url, kind: .move, policy: .keepBoth, cancel: flag) { p, _ in
+            if p > 0 { flag.cancel() }
+        }
+        #expect(result.done.isEmpty && result.error == nil)
+        #expect(dir.exists("big.bin"))
+        #expect(!FileManager.default.fileExists(atPath: volume.url.appendingPathComponent("big.bin").path))
+    }
+
+    @Test func anOriginalThatCannotBeRemovedIsReportedAndKept() throws {
+        let dir = TempDir()
+        let volume = try ScratchVolume(megabytes: 10)
+        defer { withExtendedLifetime(volume) {} }
+        try Data("keep".utf8).write(to: volume.url.appendingPathComponent("a.txt"))
+        try volume.remountReadOnly()
+        let src = volume.url.appendingPathComponent("a.txt")
+        let result = FileWorker.transfer([src], to: dir.url, kind: .move, policy: .keepBoth, cancel: CancelFlag()) { _, _ in }
+        #expect(result.done.isEmpty && result.copied.count == 1)
+        #expect(result.error?.contains("original couldn’t be removed") == true, "\(result.error ?? "-")")
+        #expect(dir.read("a.txt") == "keep")
+        #expect(FileManager.default.fileExists(atPath: src.path))
+    }
+
+    @Test func aFullDestinationStopsTheBatch() throws {
+        let dir = TempDir()
+        let volume = try ScratchVolume(megabytes: 10)
+        defer { withExtendedLifetime(volume) {} }
+        let big = dir.url.appendingPathComponent("big.bin")
+        try bigFile(big, megabytes: 30)
+        let small = dir.write("small.txt", "s")
+        let result = FileWorker.transfer([big, small], to: volume.url, kind: .move, policy: .keepBoth, cancel: CancelFlag()) { _, _ in }
+        #expect(result.done.isEmpty)
+        #expect(result.error?.hasPrefix("Stopped because the destination is full.") == true, "\(result.error ?? "-")")
+        #expect(dir.exists("big.bin") && dir.exists("small.txt"))
+        #expect(!FileManager.default.fileExists(atPath: volume.url.appendingPathComponent("big.bin").path))
+    }
+
+    @Test func oneFailureDoesNotStopTheRest() {
+        let dir = TempDir()
+        let gone = dir.url.appendingPathComponent("gone.txt")
+        let kept = dir.write("kept.txt", "k")
+        dir.write("B/other.txt", "o")
+        let dest = dir.url.appendingPathComponent("B")
+        for kind in [TransferKind.copy, .move] {
+            let result = FileWorker.transfer([gone, kept], to: dest, kind: kind, policy: .keepBoth, cancel: CancelFlag()) { _, _ in }
+            #expect(result.done.count == 1)
+            #expect(result.error?.hasPrefix("gone.txt: ") == true, "\(result.error ?? "-")")
+        }
+        #expect(dir.exists("B/kept.txt") && dir.exists("B/kept 2.txt") && !dir.exists("kept.txt"))
+    }
+
+    @Test func summaryCountsFailedItems() {
+        #expect(FileWorker.failureSummary([], kind: .copy, stoppedForSpace: false) == nil)
+        let two = FileWorker.failureSummary([("a", "x"), ("b", "y")], kind: .move, stoppedForSpace: false)
+        #expect(two == "Couldn’t move 2 items.\na: x\nb: y")
+    }
+}
+
 // MARK: - Recents
 
 @Suite struct RecentsTests {
