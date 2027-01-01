@@ -92,7 +92,7 @@ struct FileTableView: View {
         } rows: {
             ForEach(tab.visible) { item in
                 TableRow(item)
-                    .itemProvider { NSItemProvider(object: item.url as NSURL) }
+                    .itemProvider { DragItems.provider(for: item.url) }
             }
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
@@ -116,9 +116,9 @@ struct FileTableView: View {
         } primaryAction: { urls in
             app.open(urls, in: tab)
         }
-        .dropDestination(for: URL.self) { urls, _ in
+        .itemDrop(targeted: $dropTargeted) { urls in
             app.handleDrop(urls, into: tab.url)
-        } isTargeted: { dropTargeted = $0 }
+        }
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 6)
@@ -186,14 +186,13 @@ struct FileGridView: View {
                     GridCell(item: item, size: size, selected: tab.selection.contains(item.url), editing: app.renaming == item.url)
                         .onTapGesture(count: 2) { app.open([item.url], in: tab) }
                         .simultaneousGesture(TapGesture().onEnded { select(item) })
-                        .onDrag { NSItemProvider(object: item.url as NSURL) }
+                        .onDrag { DragItems.provider(for: item.url) }
                         .contextMenu {
                             let urls = tab.selection.contains(item.url) ? Array(tab.selection) : [item.url]
                             FileContextMenu(urls: urls, tab: tab)
                         }
-                        .dropDestination(for: URL.self) { urls, _ in
-                            guard item.isDirectory else { return false }
-                            return app.handleDrop(urls, into: item.navigationURL)
+                        .itemDrop(enabled: item.isDirectory) { urls in
+                            app.handleDrop(urls, into: item.navigationURL)
                         }
                 }
             }
@@ -211,7 +210,7 @@ struct FileGridView: View {
             DispatchQueue.main.async { focus.wrappedValue = side }
         }
         .contextMenu { FileContextMenu(urls: [], tab: tab) }
-        .dropDestination(for: URL.self) { urls, _ in app.handleDrop(urls, into: tab.url) } isTargeted: { dropTargeted = $0 }
+        .itemDrop(targeted: $dropTargeted) { urls in app.handleDrop(urls, into: tab.url) }
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2.5).padding(2).allowsHitTesting(false)

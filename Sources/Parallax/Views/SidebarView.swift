@@ -71,7 +71,7 @@ struct SidebarView: View {
                             Divider()
                             Button("Remove from Favorites") { app.removeFavorite(url) }
                         }
-                        .dropDestination(for: URL.self) { urls, _ in app.handleDrop(urls, into: url) }
+                        .itemDrop { urls in app.handleDrop(urls, into: url) }
                 }
                 .onMove { app.favorites.move(fromOffsets: $0, toOffset: $1) }
                 .onInsert(of: [.fileURL]) { idx, providers in
@@ -112,7 +112,7 @@ struct SidebarView: View {
                         }
                     }
                     .tag(v.url)
-                    .dropDestination(for: URL.self) { urls, _ in app.handleDrop(urls, into: v.url) }
+                    .itemDrop { urls in app.handleDrop(urls, into: v.url) }
                 }
                 let icloud = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
                 if FileManager.default.fileExists(atPath: icloud.path) {
@@ -215,7 +215,7 @@ struct TreeRow: View {
                 Image(nsImage: IconCache.shared.icon(for: node.url)).resizable().frame(width: 16, height: 16)
             }
             .tag(node.url)
-            .dropDestination(for: URL.self) { urls, _ in app.handleDrop(urls, into: node.url) }
+            .itemDrop { urls in app.handleDrop(urls, into: node.url) }
         }
     }
 }
