@@ -92,7 +92,7 @@ final class DragSelectView: NSView {
         guard window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self else { return event }
-            return MainActor.assumeIsolated { self.handle(event) }
+            return self.handle(event)
         }
     }
 
@@ -158,6 +158,11 @@ final class DragSelectView: NSView {
             guard let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) else { return down }
             if next.type == .leftMouseUp {
                 NSApp.postEvent(next, atStart: true)
+                // A click on the grid's empty space deselects. A list handles its own clicks.
+                if case .grid = mode, down.modifierFlags.isDisjoint(with: [.command, .shift]) {
+                    activate()
+                    tab?.setSelection([])
+                }
                 return down
             }
             if hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y) >= 4 { drag = next }
