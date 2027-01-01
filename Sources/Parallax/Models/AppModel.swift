@@ -418,16 +418,21 @@ final class AppModel {
             symbol: kind == .copy ? "doc.on.doc" : "arrow.right.doc.on.clipboard")
         withAnimation(.spring) { ops.append(op) }
         let flag = op.cancelFlag
+        let work = op.work
+        work.enter()
         Task.detached(priority: .userInitiated) { [weak self] in
             let result = FileWorker.transfer(urls, to: dest, kind: kind, policy: policy, cancel: flag) { p, name in
                 Task { @MainActor in op.progress = p; op.detail = name }
             }
+            work.leave()
             await MainActor.run {
                 guard let self else { return }
-                if !result.done.isEmpty || !result.replaced.isEmpty {
+                if !result.done.isEmpty || !result.copied.isEmpty || !result.replaced.isEmpty {
                     // Undo puts back anything that was replaced, after taking away what replaced it.
                     func withReplaced(_ r: UndoRecord) -> UndoRecord {
-                        result.replaced.isEmpty ? r : .batch([.trashed(result.replaced), r])
+                        var steps: [UndoRecord] = result.replaced.isEmpty ? [] : [.trashed(result.replaced)]
+                        if !result.copied.isEmpty { steps.append(.created(result.copied)) }
+                        return steps.isEmpty ? r : .batch(steps + [r])
                     }
                     let n = result.done.count
                     switch kind {
@@ -436,6 +441,10 @@ final class AppModel {
                         let what = n == 1 ? "“\(result.done[0].0.lastPathComponent)”" : "\(n) items"
                         self.recordUndo(withReplaced(.created(result.done.map(\.1))),
                                         title: same ? "Duplicate \(what)" : "Copy \(what) to “\(dest.displayName)”")
+                    case .move where result.done.isEmpty:
+                        // Nothing left its old place; what did happen was copying and replacing.
+                        let steps: [UndoRecord] = [.trashed(result.replaced), .created(result.copied)]
+                        self.recordUndo(.batch(steps), title: "Copy to “\(dest.displayName)”")
                     case .move:
                         let moved: UndoRecord = .moved(result.done.map { (from: $0.0, to: $0.1) })
                         self.recordUndo(withReplaced(moved), title: result.replaced.isEmpty ? nil : UndoEntry.describe(moved))
@@ -454,7 +463,9 @@ final class AppModel {
         }
     }
 
+    /// Takes a finished or cancelled card away after a moment. Failed ones stay until dismissed.
     private func retire(_ op: FileOperation) {
+        if op.isFailed { return }
         let delay: Double = op.state == .finished ? 1.6 : 6
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
@@ -571,8 +582,12 @@ final class AppModel {
         op.detail = urls.count == 1 ? urls[0].lastPathComponent : "Archive.zip"
         op.progress = 0.5
         withAnimation(.spring) { ops.append(op) }
+        let flag = op.cancelFlag
+        let work = op.work
+        work.enter()
         Task.detached { [weak self] in
-            let (out, err) = FileWorker.compress(urls, in: dir)
+            let (out, err) = FileWorker.compress(urls, in: dir, cancel: flag)
+            work.leave()
             await MainActor.run {
                 if let out { self?.recordUndo(.created([out]), title: "Compress to “\(out.lastPathComponent)”"); op.state = .finished; op.progress = 1 }
                 if let err { op.state = .failed(err) }

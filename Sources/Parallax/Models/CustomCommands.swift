@@ -119,6 +119,8 @@ extension AppModel {
         ops.append(op)
         let flag = op.cancelFlag
         let runs: [[String]] = c.eachFile ? args.map { [$0] } : [args]
+        let work = op.work
+        work.enter()
         Task.detached(priority: .userInitiated) { [weak self] in
             var output = Data()
             var status: Int32 = 0
@@ -132,6 +134,7 @@ extension AppModel {
             }
             let text = String(decoding: output.prefix(2_000_000), as: UTF8.self)
             let final = status
+            work.leave()
             await MainActor.run {
                 guard let self else { return }
                 if op.state == .running {
@@ -147,7 +150,7 @@ extension AppModel {
                 } else if final == 0, op.state != .cancelled {
                     self.showToast("\(c.name) finished", symbol: c.symbol)
                 }
-                Task { try? await Task.sleep(for: .seconds(3)); self.ops.removeAll { $0 === op && $0.state != .running } }
+                Task { try? await Task.sleep(for: .seconds(3)); self.ops.removeAll { $0 === op && $0.state != .running && !$0.isFailed } }
             }
         }
     }

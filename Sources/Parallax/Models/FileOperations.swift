@@ -13,6 +13,10 @@ final class FileOperation: Identifiable {
     var progress: Double = 0
     var state: State = .running
     @ObservationIgnored let cancelFlag = CancelFlag()
+    /// Entered while background work is touching files, so quitting can wait for a cancelled one to clean up.
+    @ObservationIgnored let work = DispatchGroup()
+
+    var isFailed: Bool { if case .failed = state { true } else { false } }
 
     init(title: String, symbol: String) {
         self.title = title
@@ -67,6 +71,8 @@ private final class CopyProgress {
     var finished: Int64 = 0
     var current: Int64 = 0
     var cancelled = false
+    /// errno at the point copyfile reported an error; quitting the copy can overwrite it.
+    var failure: Int32 = 0
     private var last = DispatchTime(uptimeNanoseconds: 0)
 
     init(cancel: CancelFlag, report: @escaping (Int64) -> Void) { self.cancel = cancel; self.report = report }
@@ -81,18 +87,30 @@ private final class CopyProgress {
 }
 
 enum FileWorker {
-    /// Performs a copy or move on a background thread, reporting progress. With `.replace`, each item goes to a
-    /// hidden name first and the existing one is trashed only once that worked; `replaced` lists what was trashed.
+    struct TransferResult {
+        /// Items copied or moved, as (source, destination).
+        var done: [(URL, URL)] = []
+        /// Destinations of a move whose original couldn't be removed, so they ended up as copies.
+        var copied: [URL] = []
+        var replaced: [(original: URL, trash: URL)] = []
+        var error: String?
+    }
+
+    /// Performs a copy or move on a background thread, reporting progress. A move to another volume is a copy
+    /// followed by removing the original, so it reports bytes and can be cancelled like a copy. With `.replace`,
+    /// each item goes to a hidden name first and the existing one is trashed only once that worked. An item that
+    /// fails doesn't stop the rest, unless the destination is full.
     static func transfer(
         _ sources: [URL], to dest: URL, kind: TransferKind, policy: ConflictPolicy,
         cancel: CancelFlag,
         progress: @escaping @Sendable (Double, String) -> Void
-    ) -> (done: [(URL, URL)], replaced: [(original: URL, trash: URL)], error: String?) {
+    ) -> TransferResult {
         let fm = FileManager.default
         let total = max(Double(FolderSizer.logicalSize(of: sources)), 1)
         var completed: Double = 0
-        var done: [(URL, URL)] = []
-        var replaced: [(original: URL, trash: URL)] = []
+        var result = TransferResult()
+        var failures: [(name: String, message: String)] = []
+        var stopped = false
         for src in sources {
             if cancel.isCancelled { break }
             let itemSize = Double(FolderSizer.logicalSize(of: [src]))
@@ -111,40 +129,98 @@ enum FileWorker {
                 }
             }
             let staging = replacing ? dest.appendingPathComponent(".parallax-\(UUID().uuidString)") : target
+            // Only a move within one volume is a rename; anything else copies and leaves the source alone.
+            let renames = kind == .move && !isOnAnotherVolume(src, than: dest)
             do {
-                if kind == .copy {
+                if renames {
+                    try fm.moveItem(at: src, to: staging)
+                } else {
+                    if kind == .move && isVolumeRoot(src) {
+                        throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "A whole drive can’t be moved. Copy it instead."])
+                    }
                     let base = completed
                     try copyItem(src, to: staging, cancel: cancel) { bytes in
                         progress(min((base + Double(bytes)) / total, 1), src.lastPathComponent)
                     }
-                } else {
-                    try fm.moveItem(at: src, to: staging)
                 }
             } catch is CancellationError {
                 break
             } catch {
-                try? fm.removeItem(at: staging)
-                return (done, replaced, error.localizedDescription)
+                // copyItem and moveItem clean up after themselves; `staging` may be somebody else's file.
+                failures.append((src.lastPathComponent, error.localizedDescription))
+                completed += itemSize
+                if isOutOfSpace(error) { stopped = true; break }
+                continue
+            }
+            // Puts things back as they were before this item.
+            func discardStaging() {
+                if renames { try? fm.moveItem(at: staging, to: src) } else { try? fm.removeItem(at: staging) }
             }
             if replacing {
                 var res: NSURL?
                 do {
                     try fm.trashItem(at: target, resultingItemURL: &res)
                 } catch {
-                    // Leave everything as it was.
-                    if kind == .move { try? fm.moveItem(at: staging, to: src) } else { try? fm.removeItem(at: staging) }
-                    return (done, replaced, "Couldn’t replace “\(target.lastPathComponent)”: \(error.localizedDescription)")
+                    discardStaging()
+                    failures.append((src.lastPathComponent, "Couldn’t replace the existing item. \(error.localizedDescription)"))
+                    completed += itemSize
+                    continue
                 }
-                if let r = res as URL? { replaced.append((target, r)) }
+                if let r = res as URL? { result.replaced.append((target, r)) }
                 do { try fm.moveItem(at: staging, to: target) } catch {
-                    return (done, replaced, "Couldn’t finish replacing “\(target.lastPathComponent)”: \(error.localizedDescription). The old one is in the Trash.")
+                    discardStaging()
+                    failures.append((src.lastPathComponent, "Couldn’t finish replacing it. \(error.localizedDescription) The old one is in the Trash."))
+                    completed += itemSize
+                    continue
                 }
             }
-            done.append((src, target))
+            if kind == .move && !renames {
+                do {
+                    try fm.removeItem(at: src)
+                    result.done.append((src, target))
+                } catch {
+                    result.copied.append(target)
+                    failures.append((src.lastPathComponent, "Copied, but the original couldn’t be removed. \(error.localizedDescription)"))
+                }
+            } else {
+                result.done.append((src, target))
+            }
             completed += itemSize
             progress(min(completed / total, 1), src.lastPathComponent)
         }
-        return (done, replaced, nil)
+        result.error = failureSummary(failures, kind: kind, stoppedForSpace: stopped)
+        return result
+    }
+
+    /// The text for a failed operation's card: one line per item that failed.
+    static func failureSummary(_ failures: [(name: String, message: String)], kind: TransferKind, stoppedForSpace: Bool) -> String? {
+        guard !failures.isEmpty else { return nil }
+        var lines = failures.prefix(20).map { "\($0.name): \($0.message)" }
+        if failures.count > 20 { lines.append("…and \(failures.count - 20) more") }
+        if failures.count > 1 { lines.insert("Couldn’t \(kind == .copy ? "copy" : "move") \(failures.count) items.", at: 0) }
+        if stoppedForSpace { lines.insert("Stopped because the destination is full.", at: 0) }
+        return lines.joined(separator: "\n")
+    }
+
+    static func isOutOfSpace(_ error: Error) -> Bool {
+        let e = error as NSError
+        if e.domain == NSPOSIXErrorDomain { return e.code == Int(ENOSPC) || e.code == Int(EDQUOT) }
+        if e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError { return true }
+        return (e.userInfo[NSUnderlyingErrorKey] as? Error).map(isOutOfSpace) ?? false
+    }
+
+    /// Whether moving `src` into `folder` crosses volumes. A symbolic link counts where the link itself is.
+    static func isOnAnotherVolume(_ src: URL, than folder: URL) -> Bool {
+        var a = stat(), b = stat()
+        guard lstat(src.path, &a) == 0, stat(folder.path, &b) == 0 else { return false }
+        return a.st_dev != b.st_dev
+    }
+
+    /// Whether `url` is where a volume is mounted: "moving" one would empty the whole drive.
+    static func isVolumeRoot(_ url: URL) -> Bool {
+        var a = stat(), b = stat()
+        guard lstat(url.path, &a) == 0, lstat(url.deletingLastPathComponent().path, &b) == 0 else { return false }
+        return a.st_dev != b.st_dev
     }
 
     // MARK: Copying with progress
@@ -167,7 +243,7 @@ enum FileWorker {
             guard let info else { return COPYFILE_CONTINUE }
             let p = Unmanaged<CopyProgress>.fromOpaque(info).takeUnretainedValue()
             if p.cancel.isCancelled { p.cancelled = true; return COPYFILE_QUIT }
-            if stage == COPYFILE_ERR { return COPYFILE_QUIT }
+            if stage == COPYFILE_ERR { p.failure = errno; return COPYFILE_QUIT }
             if what == COPYFILE_COPY_DATA && stage == COPYFILE_PROGRESS {
                 var copied: off_t = 0
                 copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &copied)
@@ -187,8 +263,10 @@ enum FileWorker {
         var flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_NOFOLLOW)
         if clone { flags |= copyfile_flags_t(COPYFILE_CLONE) }
         let rc = copyfile(src.path, dst.path, state, flags)
-        let code = errno
+        let last = errno
         guard rc != 0 else { return }
+        let failure = ctx.takeUnretainedValue().failure
+        let code = failure != 0 ? failure : last
         try? fm.removeItem(at: dst)
         if ctx.takeUnretainedValue().cancelled || cancel.isCancelled { throw CancellationError() }
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(code == 0 ? EIO : code),
@@ -198,7 +276,7 @@ enum FileWorker {
     /// Names for zip's command line, relative to the sources' folder and never parseable as options.
     static func zipArguments(for sources: [URL]) -> [String] { sources.map { "./" + $0.lastPathComponent } }
 
-    static func compress(_ sources: [URL], in dir: URL) -> (URL?, String?) {
+    static func compress(_ sources: [URL], in dir: URL, cancel: CancelFlag? = nil) -> (URL?, String?) {
         let p = Process()
         let out: URL
         if sources.count == 1 {
@@ -215,7 +293,15 @@ enum FileWorker {
         }
         do {
             try p.run()
+            while p.isRunning {
+                if cancel?.isCancelled == true { p.terminate(); break }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
             p.waitUntilExit()
+            if cancel?.isCancelled == true {
+                try? FileManager.default.removeItem(at: out)
+                return (nil, nil)
+            }
             return p.terminationStatus == 0 ? (out, nil) : (nil, "Compression failed (status \(p.terminationStatus))")
         } catch {
             return (nil, error.localizedDescription)

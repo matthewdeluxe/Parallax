@@ -425,7 +425,7 @@ struct OperationCard: View {
                 case .cancelled:
                     Text("Cancelled").font(.system(size: 11)).foregroundStyle(.secondary)
                 case .failed(let e):
-                    Text(e).font(.system(size: 11)).foregroundStyle(.red).lineLimit(3)
+                    Text(e).font(.system(size: 11)).foregroundStyle(.red).lineLimit(4).help(e)
                 }
             }
             Spacer(minLength: 0)
