@@ -815,3 +815,30 @@ private final class Reports: @unchecked Sendable {
         }
     }
 }
+
+@Suite @MainActor struct DragSelectionTests {
+    private func u(_ n: String) -> URL { URL(fileURLWithPath: "/tmp/\(n)") }
+
+    @Test func modifiersCombineWithTheExistingSelection() {
+        let base: Set = [u("a"), u("b")], hit: Set = [u("b"), u("c")]
+        #expect(DragSelection.combine(base: base, hit: hit, command: false, shift: false) == hit)
+        #expect(DragSelection.combine(base: base, hit: hit, command: false, shift: true) == [u("a"), u("b"), u("c")])
+        #expect(DragSelection.combine(base: base, hit: hit, command: true, shift: false) == [u("a"), u("c")])
+    }
+
+    @Test func rectangleWorksInAnyDirectionAndIsNeverEmpty() {
+        #expect(DragSelection.rect(CGPoint(x: 10, y: 40), CGPoint(x: 30, y: 5)) == CGRect(x: 10, y: 5, width: 20, height: 35))
+        #expect(!DragSelection.rect(CGPoint(x: 10, y: 10), CGPoint(x: 10, y: 50)).isEmpty)
+    }
+
+    @Test func cellFramesRememberScrolledAwayItemsUntilTheNextDrag() {
+        let frames = CellFrames()
+        frames.set(u("a"), CGRect(x: 0, y: 0, width: 10, height: 10))
+        frames.beginDrag()
+        frames.remove(u("a"))
+        #expect(frames.urls(intersecting: CGRect(x: 5, y: 5, width: 1, height: 1)) == [u("a")])
+        #expect(!frames.contains(CGPoint(x: 5, y: 5)))
+        frames.beginDrag()
+        #expect(frames.urls(intersecting: CGRect(x: 5, y: 5, width: 1, height: 1)).isEmpty)
+    }
+}

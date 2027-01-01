@@ -119,6 +119,9 @@ struct FileTableView: View {
         .itemDrop(targeted: $dropTargeted) { urls in
             app.handleDrop(urls, into: tab.url)
         }
+        .background(DragSelectTracker(tab: tab, mode: .list(density: density),
+                                      activate: { app.activate(side); focus.wrappedValue = side },
+                                      enabled: { app.renaming == nil && !app.showPalette }))
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 6)
@@ -177,6 +180,7 @@ struct FileGridView: View {
     var focus: FocusState<Pane.Side?>.Binding
     @State private var anchor: URL?
     @State private var dropTargeted = false
+    @State private var frames = CellFrames()
 
     var body: some View {
         let size = tab.iconSize
@@ -187,6 +191,8 @@ struct FileGridView: View {
                         .onTapGesture(count: 2) { app.open([item.url], in: tab) }
                         .simultaneousGesture(TapGesture().onEnded { select(item) })
                         .onDrag { DragItems.provider(for: item.url) }
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("grid")) }) { frames.set(item.url, $0) }
+                        .onDisappear { frames.remove(item.url) }
                         .contextMenu {
                             let urls = tab.selection.contains(item.url) ? Array(tab.selection) : [item.url]
                             FileContextMenu(urls: urls, tab: tab)
@@ -197,6 +203,10 @@ struct FileGridView: View {
                 }
             }
             .padding(12)
+            .background(DragSelectTracker(tab: tab, mode: .grid(frames),
+                                          activate: { app.activate(side); focus.wrappedValue = side },
+                                          enabled: { app.renaming == nil && !app.showPalette }))
+            .coordinateSpace(.named("grid"))
         }
         .background(Color(nsColor: .textBackgroundColor))
         .contentShape(Rectangle())

@@ -57,6 +57,7 @@ Parallax checks GitHub for a new release once a day and offers to install it. Tu
 - Batch rename with a live preview: find and replace (with regex), prefix and suffix, numbering, case
 - Inspector (⌘I): preview, image dimensions and EXIF, media duration, "where from", permissions, tags
 - Command palette (⌘K): fuzzy search across every command, favourite, recent folder, server and workspace
+- Drag to select, as in Finder: in a list, drag from any column but the icon and name, or from empty space; ⌘ toggles selection and ⇧ adds to it. Drag an icon, a name or a selected row to move files
 - Finder tags, cut / copy / paste, Open With, Show Package Contents, Compress, Reveal in Finder
 - Sidebar with editable Favorites, volumes with capacity bars and eject, Recents and a folder tree
 
@@ -159,6 +160,7 @@ Each runs the real app code end to end, prints PASS / FAIL lines and quits:
 | `PARALLAX_TERMINAL_SELFTEST=1` | Terminal drawer following the pane |
 | `PARALLAX_TOOLS_SELFTEST=1` | Search, disk usage, treemap layout, duplicates, checksums, linked panes and custom commands |
 | `PARALLAX_POLISH_SELFTEST=1` | Undo and redo history, inline rename, git status (needs git), the text editor and two-way sync |
+| `PARALLAX_DRAGSELECT_SELFTEST=1` | Drag to select in list and icon views, with real mouse events |
 | `PARALLAX_REMOTE_SELFTEST="sftp\|host\|port\|user\|pass\|/\|0"` | A full round trip against a server (sftp, webdav or s3) |
 
 ```bash

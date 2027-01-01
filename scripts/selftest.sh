@@ -13,7 +13,7 @@ else
   BIN=$(swift build "${SWIFT_EXTRA[@]}" --show-bin-path)/Parallax
 fi
 failed=0
-for t in ${=SELFTESTS:-ZIP WORKSPACE TERMINAL TOOLS POLISH}; do
+for t in ${=SELFTESTS:-ZIP WORKSPACE TERMINAL TOOLS POLISH DRAGSELECT}; do
   out=$(env PARALLAX_${t}_SELFTEST=1 "$BIN" 2>/dev/null)
   if print -r -- "$out" | grep -q "^ALL PASS"; then echo "✓ $t"; else echo "✗ $t"; print -r -- "$out" | grep FAIL; failed=1; fi
 done
