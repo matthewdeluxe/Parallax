@@ -27,26 +27,26 @@ enum DragSelectSelfTest {
             _ = await wait { tab.visible.count == 8 }
             try? await Task.sleep(for: .seconds(1))
 
-            func views<V: NSView>(_ type: V.Type, in view: NSView?) -> [V] {
+            @MainActor func views<V: NSView>(_ type: V.Type, in view: NSView?) -> [V] {
                 guard let view else { return [] }
                 return (view as? V).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
             }
-            func tracker() -> DragSelectView? {
+            @MainActor func tracker() -> DragSelectView? {
                 views(DragSelectView.self, in: window.contentView).first { $0.tab === tab }
             }
-            func mouse(_ type: NSEvent.EventType, _ p: NSPoint, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+            @MainActor func mouse(_ type: NSEvent.EventType, _ p: NSPoint, _ flags: NSEvent.ModifierFlags) -> NSEvent {
                 NSEvent.mouseEvent(with: type, location: p, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
             }
             /// Queues a whole drag, so it's all there when the app reads the mouse-down.
-            func drag(_ a: NSPoint, _ b: NSPoint, _ flags: NSEvent.ModifierFlags = []) async {
+            @MainActor func drag(_ a: NSPoint, _ b: NSPoint, _ flags: NSEvent.ModifierFlags = []) async {
                 NSApp.postEvent(mouse(.leftMouseDown, a, flags), atStart: false)
                 if a != b { NSApp.postEvent(mouse(.leftMouseDragged, b, flags), atStart: false) }
                 NSApp.postEvent(mouse(.leftMouseUp, b, flags), atStart: false)
                 try? await Task.sleep(for: .milliseconds(600))
             }
-            func names() -> [String] { tab.selection.map(\.lastPathComponent).sorted() }
-            func files(_ range: ClosedRange<Int>) -> [String] { range.map { "file\($0).txt" } }
+            @MainActor func names() -> [String] { tab.selection.map(\.lastPathComponent).sorted() }
+            @MainActor func files(_ range: ClosedRange<Int>) -> [String] { range.map { "file\($0).txt" } }
 
             // --- List view
             guard let table = views(NSTableView.self, in: window.contentView).first(where: { t in
@@ -57,7 +57,7 @@ enum DragSelectSelfTest {
                 check(false, "Found the list and its Name column"); print("\(failures) FAILED"); exit(1)
             }
             let other = table.tableColumns.indices.first { $0 != nameColumn && !table.tableColumns[$0].isHidden }!
-            func point(_ row: Int, _ column: Int, dx: CGFloat? = nil) -> NSPoint {
+            @MainActor func point(_ row: Int, _ column: Int, dx: CGFloat? = nil) -> NSPoint {
                 let cell = table.frameOfCell(atColumn: column, row: row)
                 return table.convert(NSPoint(x: cell.minX + (dx ?? cell.width / 2), y: cell.midY), to: nil)
             }
