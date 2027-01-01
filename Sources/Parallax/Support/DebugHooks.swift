@@ -24,6 +24,7 @@ enum DebugHooks {
         TerminalSelfTest.runIfRequested()
         ToolsSelfTest.runIfRequested()
         PolishSelfTest.runIfRequested()
+        DragSelectSelfTest.runIfRequested()
         if let p = env["PARALLAX_PRESET"], let preset = KeymapPreset(rawValue: p) {
             AppModel.current?.keymap.apply(preset)
         }
