@@ -17,7 +17,7 @@ let package = Package(
         // swift-collections 1.3+ needs the macOS 27 standard library; this toolchain builds against the 26 SDK.
         .package(url: "https://github.com/apple/swift-collections.git", "1.1.0"..<"1.3.0"),
         // Signed automatic updates.
-        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.6.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", from: "2.11.2"),
     ],
     targets: [
         .executableTarget(
