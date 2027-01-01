@@ -57,7 +57,7 @@ Parallax checks GitHub for a new release once a day and offers to install it. Tu
 - Batch rename with a live preview: find and replace (with regex), prefix and suffix, numbering, case
 - Inspector (⌘I): preview, image dimensions and EXIF, media duration, "where from", permissions, tags
 - Command palette (⌘K): fuzzy search across every command, favourite, recent folder, server and workspace
-- Drag to select, as in Finder: in a list, drag from any column but the icon and name, or from empty space; ⌘ and ⇧ add to the selection. Drag an icon, a name or a selected row to move files
+- Drag to select, as in Finder: in a list, drag from any column but the icon and name, or from empty space; ⌘ toggles selection and ⇧ adds to it. Drag an icon, a name or a selected row to move files
 - Finder tags, cut / copy / paste, Open With, Show Package Contents, Compress, Reveal in Finder
 - Sidebar with editable Favorites, volumes with capacity bars and eject, Recents and a folder tree
 
